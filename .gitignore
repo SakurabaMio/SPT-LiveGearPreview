@@ -1,0 +1,8 @@
+artifacts/
+*.dll
+*.zip
+*.exe
+*.pdb
+.vs/
+bin/
+obj/
