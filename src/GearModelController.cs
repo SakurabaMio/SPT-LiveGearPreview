@@ -5,7 +5,9 @@ using System.Threading.Tasks;
 using AnimationSystem;
 using Comfort.Common;
 using Diz.Binding;
+using Diz.DependencyManager;
 using Diz.Jobs;
+using Diz.Resources;
 using EFT;
 using EFT.AssetsManager;
 using EFT.CameraControl;
@@ -73,6 +75,9 @@ namespace LiveGearPreview
         private volatile bool _weaponModsDirty;
         private bool _forceWeaponRefresh;
         private int _weaponSwapGen;
+        private Task _pendingBundleTask;
+        private DependencyGraph<IEasyBundle>.Token _pendingBundleToken;
+        private DependencyGraph<IEasyBundle>.Token _heldWeaponBundleToken;
         private Task<GameObject> _pendingWeaponTask;
         private Item _pendingWeaponItem;
         private int _pendingWeaponGen;
@@ -178,7 +183,8 @@ namespace LiveGearPreview
             _weaponDirty = false;
             _weaponModsDirty = false;
             _forceWeaponRefresh = false;
-            CancelPendingWeaponTask();
+            CancelPendingWeaponOps();
+            ReleaseHeldWeaponBundleToken();
 
             _hasLoadedModel = false;
             _loadedEquipment = null;
@@ -281,12 +287,42 @@ namespace LiveGearPreview
 
         private void LateUpdate()
         {
+            if (_pendingBundleTask != null && _pendingBundleTask.IsCompleted)
+            {
+                Task completedBundle = _pendingBundleTask;
+                DependencyGraph<IEasyBundle>.Token bundleToken = _pendingBundleToken;
+                Item item = _pendingWeaponItem;
+                int gen = _pendingWeaponGen;
+                _pendingBundleTask = null;
+                _pendingBundleToken = null;
+                _pendingWeaponItem = null;
+
+                if (gen == _weaponSwapGen &&
+                    !completedBundle.IsFaulted &&
+                    !completedBundle.IsCanceled &&
+                    _modelView != null &&
+                    _modelView.LoadingComplete &&
+                    _modelView.ModelPlayerPoser != null)
+                {
+                    StartCreateItemForSwap(item, bundleToken, gen);
+                }
+                else
+                {
+                    if (completedBundle.IsFaulted && completedBundle.Exception != null)
+                        Plugin.LogWarning("Weapon bundle preload failed: " + completedBundle.Exception.Flatten().InnerException);
+                    if (bundleToken != null)
+                        bundleToken.Release();
+                }
+            }
+
             if (_pendingWeaponTask != null && _pendingWeaponTask.IsCompleted)
             {
                 Task<GameObject> completed = _pendingWeaponTask;
+                DependencyGraph<IEasyBundle>.Token bundleToken = _pendingBundleToken;
                 Item item = _pendingWeaponItem;
                 int gen = _pendingWeaponGen;
                 _pendingWeaponTask = null;
+                _pendingBundleToken = null;
                 _pendingWeaponItem = null;
 
                 GameObject preloadedGo = (!completed.IsFaulted && !completed.IsCanceled) ? completed.Result : null;
@@ -296,11 +332,14 @@ namespace LiveGearPreview
                     _modelView.LoadingComplete &&
                     _modelView.ModelPlayerPoser != null)
                 {
-                    ApplyWeaponToLoader(item, preloadedGo);
+                    ApplyWeaponToLoader(item, preloadedGo, bundleToken);
                 }
-                else if (preloadedGo != null)
+                else
                 {
-                    AssetPoolObject.ReturnToPool(preloadedGo, true);
+                    if (preloadedGo != null)
+                        AssetPoolObject.ReturnToPool(preloadedGo, true);
+                    if (bundleToken != null)
+                        bundleToken.Release();
                 }
             }
 
@@ -329,7 +368,8 @@ namespace LiveGearPreview
         private void OnDestroy()
         {
             _weaponSwapGen++;
-            CancelPendingWeaponTask();
+            CancelPendingWeaponOps();
+            ReleaseHeldWeaponBundleToken();
             UnsubscribeEquipmentEvents();
 
             if (_dragTrigger != null)
@@ -344,10 +384,40 @@ namespace LiveGearPreview
             }
         }
 
-        private void CancelPendingWeaponTask()
+        private void CancelPendingWeaponOps()
         {
+            DependencyGraph<IEasyBundle>.Token pendingToken = _pendingBundleToken;
+            Task pendingBundle = _pendingBundleTask;
+            _pendingBundleToken = null;
+            _pendingBundleTask = null;
+
+            if (pendingToken != null)
+            {
+                if (pendingBundle == null || pendingBundle.IsCompleted)
+                {
+                    pendingToken.Release();
+                }
+                else
+                {
+                    TaskScheduler tokenScheduler = SynchronizationContext.Current != null
+                        ? TaskScheduler.FromCurrentSynchronizationContext()
+                        : TaskScheduler.Default;
+                    pendingBundle.ContinueWith(
+                        delegate(Task _)
+                        {
+                            pendingToken.Release();
+                        },
+                        CancellationToken.None,
+                        TaskContinuationOptions.None,
+                        tokenScheduler);
+                }
+            }
+
             if (_pendingWeaponTask == null)
+            {
+                _pendingWeaponItem = null;
                 return;
+            }
 
             Task<GameObject> pending = _pendingWeaponTask;
             _pendingWeaponTask = null;
@@ -373,6 +443,15 @@ namespace LiveGearPreview
                 CancellationToken.None,
                 TaskContinuationOptions.None,
                 mainScheduler);
+        }
+
+        private void ReleaseHeldWeaponBundleToken()
+        {
+            if (_heldWeaponBundleToken != null)
+            {
+                _heldWeaponBundleToken.Release();
+                _heldWeaponBundleToken = null;
+            }
         }
 
         private Profile ResolveProfile(ItemsPanel panel, bool isScavScreen)
@@ -411,7 +490,8 @@ namespace LiveGearPreview
         {
             UnsubscribeEquipmentEvents();
             _weaponSwapGen++;
-            CancelPendingWeaponTask();
+            CancelPendingWeaponOps();
+            ReleaseHeldWeaponBundleToken();
             _weaponDirty = false;
             _weaponModsDirty = false;
             _forceWeaponRefresh = false;
@@ -527,37 +607,55 @@ namespace LiveGearPreview
                 return;
 
             int gen = ++_weaponSwapGen;
-            CancelPendingWeaponTask();
+            CancelPendingWeaponOps();
             UnsubscribeHeldWeaponChildren();
-
-            if (loader._weaponPrefab != null)
-            {
-                AssetPoolObject.ReturnToPool(loader._weaponPrefab.gameObject, true);
-                loader._weaponPrefab = null;
-            }
-
-            ReflectionCache.ClearMenuPlayerPoserWeaponAnimator(poser);
-
-            if (_modelView.PlayerBody != null)
-            {
-                BindableState<Item> itemInHandsState = ReflectionCache.GetPlayerBodyItemInHands(_modelView.PlayerBody);
-                if (itemInHandsState != null)
-                    itemInHandsState.Value = newWeapon;
-            }
 
             _displayedWeapon = newWeapon;
             SubscribeHeldWeaponChildren(newWeapon);
 
             if (newWeapon == null || newWeapon is EmptyHands)
             {
-                ApplyWeaponToLoader(newWeapon, null);
+                ApplyWeaponToLoader(newWeapon, null, null);
                 return;
             }
 
+            IEasyAssets easyAssets = Singleton<IEasyAssets>.Instance;
+            string[] bundlePaths = CollectBundlePaths(newWeapon);
+            DependencyGraph<IEasyBundle>.Token bundleToken = null;
+            if (easyAssets != null && bundlePaths != null && bundlePaths.Length > 0)
+            {
+                bundleToken = easyAssets.Retain(bundlePaths, null, CancellationToken.None);
+                Task bundleTask = EasyAssetsExtensions.LoadBundles(bundleToken);
+                if (bundleTask != null && !bundleTask.IsCompleted)
+                {
+                    _pendingBundleTask = bundleTask;
+                    _pendingBundleToken = bundleToken;
+                    _pendingWeaponItem = newWeapon;
+                    _pendingWeaponGen = gen;
+                    return;
+                }
+
+                if (bundleTask != null && (bundleTask.IsFaulted || bundleTask.IsCanceled))
+                {
+                    if (bundleTask.Exception != null)
+                        Plugin.LogWarning("Weapon bundle retain failed: " + bundleTask.Exception.Flatten().InnerException);
+                    bundleToken.Release();
+                    bundleToken = null;
+                }
+            }
+
+            StartCreateItemForSwap(newWeapon, bundleToken, gen);
+        }
+
+        private void StartCreateItemForSwap(
+            Item newWeapon,
+            DependencyGraph<IEasyBundle>.Token bundleToken,
+            int gen)
+        {
             ObjectsFactory factory = Singleton<ObjectsFactory>.Instance;
             if (factory == null)
             {
-                ApplyWeaponToLoader(newWeapon, null);
+                ApplyWeaponToLoader(newWeapon, null, bundleToken);
                 return;
             }
 
@@ -572,28 +670,49 @@ namespace LiveGearPreview
             if (preloadTask != null && preloadTask.IsCompleted)
             {
                 GameObject preloadedGo = (!preloadTask.IsFaulted && !preloadTask.IsCanceled) ? preloadTask.Result : null;
-                ApplyWeaponToLoader(newWeapon, preloadedGo);
+                ApplyWeaponToLoader(newWeapon, preloadedGo, bundleToken);
                 return;
             }
 
             if (preloadTask != null)
             {
+                _pendingBundleToken = bundleToken;
                 _pendingWeaponTask = preloadTask;
                 _pendingWeaponItem = newWeapon;
                 _pendingWeaponGen = gen;
             }
             else
             {
-                ApplyWeaponToLoader(newWeapon, null);
+                ApplyWeaponToLoader(newWeapon, null, bundleToken);
             }
         }
 
-        private void ApplyWeaponToLoader(Item weapon, GameObject preloadedGo)
+        private static string[] CollectBundlePaths(Item root)
+        {
+            if (root == null) return null;
+            List<string> paths = new List<string>(16);
+            HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (Item child in root.GetAllVisibleItems())
+            {
+                if (child == null) continue;
+                ResourceKey prefab = child.Prefab;
+                if (prefab != null && !string.IsNullOrEmpty(prefab.path) && seen.Add(prefab.path))
+                    paths.Add(prefab.path);
+            }
+            return paths.Count > 0 ? paths.ToArray() : null;
+        }
+
+        private void ApplyWeaponToLoader(
+            Item weapon,
+            GameObject preloadedGo,
+            DependencyGraph<IEasyBundle>.Token newBundleToken)
         {
             if (_modelView == null)
             {
                 if (preloadedGo != null)
                     AssetPoolObject.ReturnToPool(preloadedGo, true);
+                if (newBundleToken != null)
+                    newBundleToken.Release();
                 return;
             }
 
@@ -603,7 +722,16 @@ namespace LiveGearPreview
             {
                 if (preloadedGo != null)
                     AssetPoolObject.ReturnToPool(preloadedGo, true);
+                if (newBundleToken != null)
+                    newBundleToken.Release();
                 return;
+            }
+
+            if (_modelView.PlayerBody != null)
+            {
+                BindableState<Item> itemInHandsState = ReflectionCache.GetPlayerBodyItemInHands(_modelView.PlayerBody);
+                if (itemInHandsState != null)
+                    itemInHandsState.Value = weapon;
             }
 
             if (loader._weaponPrefab != null)
@@ -627,6 +755,11 @@ namespace LiveGearPreview
                 0.2f,
                 Plugin.AnimateWeapon.Value,
                 LayersMaskController.WeaponPreview);
+
+            DependencyGraph<IEasyBundle>.Token oldToken = _heldWeaponBundleToken;
+            _heldWeaponBundleToken = newBundleToken;
+            if (oldToken != null && oldToken != newBundleToken)
+                oldToken.Release();
 
             if (_rotator != null)
             {
