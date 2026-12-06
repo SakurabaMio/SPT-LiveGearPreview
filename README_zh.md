@@ -6,23 +6,27 @@
 
 ## 主要特性
 
+- **环绕全景默认布局 + 原版一键切换**：默认将头部、护甲、耳机、面罩、眼镜、袖标、狗牌及主副武器槽位环绕排布并随分辨率等比缩放，让居中站立的 3D 角色（默认缩放 `1.10`、偏移 `X 0.20 / Y -1.30 / Z 5.00`）一览无余；随时可在 `F12` 中切换为塔科夫原版（`Vanilla`）布局。
 - **全场景支持**：支持主菜单 / 仓库 / 藏身处 GEAR 页面、战局内背包 GEAR 页面，以及 Scav 撤离后的战利品转移界面；战局内搜刮敌人尸体时不会误显示在敌方装备栏中。
 - **自动隐藏原版剪影**：显示 3D 模型时自动隐藏装备栏后方的 `character_pmc` 剪影图像，不拦截全局 `OnPopulateMesh`，无逐帧 UI 扫描。
-- **左键拖拽旋转**：在装备槽位之间的空白区域按住鼠标左键拖拽即可旋转 3D 角色，支持记住朝向角度与灵敏度调节。
+- **丰富的视角交互**：
+  - 按住鼠标左键在角色空白区域拖拽即可旋转 3D 角色，支持记住朝向角度与灵敏度调节。
+  - 新增 **角色模型滚轮操作**（默认关闭）：开启后可在 GEAR 页面滚动滚轮放大/缩小模型，按住滚轮键（中键）上下拖动平移镜头，操作手感与 `OVERALL` 界面一致。
+- **武器检查动画开关**：新增 **播放角色检查动画** 开关（默认关闭），关闭时仅保持持枪站立与自然呼吸起伏，开启后播放武器检视、换弹与手势动画。
 - **实时外观与动作同步**：
   - 头盔、护甲、胸挂、背包、面罩、眼镜、耳机、袖标及挂载武器均由 `PlayerBody.SlotView` 事件驱动实时刷新。
-  - 手持武器装备、切换、卸下或改装配件时，通过 `ObjectsFactory.CreateItemAsync` 异步预加载资产并立即重建持枪姿态与武器模型。
+  - 手持武器装备、切换、卸下或改装配件时，通过 `ObjectsFactory.CreateItemAsync` 异步加载并直接挂载武器实例，修复首次装备从未持有过的武器时偶发空手卡动作的问题。
 - **高性能与低内存开销**：
   - 无逐帧场景/UI 遍历。
   - 在背包界面内切换 `GEAR / HEALTH / OVERALL / TASKS` 时仅挂起 `SetActive(false)`，切回瞬时复用。
   - 关闭背包界面时立即调用 `PlayerModelView.Close()` 释放资产包、`RenderTexture` 与武器对象池实例，不影响战局帧率。
-- **F12 双语菜单**：默认英文界面，可在 F12 配置页一键切换为简体中文。
+- **F12 三语菜单与内置编辑器**：默认英文，支持一键切换 **English / 中文 / Русский**，并在 F12 底部保留悬浮 GUI 槽位布局编辑器。
 
 ## 安装方法
 
 1. 关闭游戏。
-2. 从 [Releases](https://github.com/SakurabaMio/SPT-LiveGearPreview/releases) 下载 `LiveGearPreview-1.0.0.zip` 并解压到 SPT 游戏根目录（确保文件路径为 `BepInEx\plugins\LiveGearPreview.dll`）。
-3. 启动游戏后按 `F12` 打开 **Live Gear Preview**，支持随时切换语言、开关与位置缩放微调。
+2. 从 [Releases](https://github.com/SakurabaMio/SPT-LiveGearPreview/releases) 下载 `LiveGearPreview-1.1.0.zip` 并解压到 SPT 游戏根目录（确保文件路径为 `BepInEx\plugins\LiveGearPreview.dll`）。
+3. 启动游戏后按 `F12` 打开 **Live Gear Preview**，支持随时切换语言、布局模式、动画与滚轮开关以及微调位置缩放。
 
 ## 从源码构建
 

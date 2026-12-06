@@ -1,8 +1,10 @@
+using System.Collections.Generic;
 using System.Reflection;
 using Diz.Binding;
 using EFT;
 using EFT.InventoryLogic;
 using EFT.UI;
+using EFT.UI.DragAndDrop;
 using HarmonyLib;
 
 namespace LiveGearPreview
@@ -18,9 +20,11 @@ namespace LiveGearPreview
         internal static FieldInfo ItemsPanelWasClosedField;
         internal static FieldInfo EquipmentTabEquipmentField;
         internal static FieldInfo EquipmentTabInventoryControllerField;
+        internal static FieldInfo EquipmentTabSlotViewsField;
         internal static FieldInfo PlayerModelViewLoaderField;
         internal static FieldInfo PlayerBodyItemInHandsField;
         internal static FieldInfo MenuPlayerPoserWeaponAnimatorField;
+        internal static FieldInfo MenuPlayerPoserAnimateField;
 
         internal static bool Initialize(BepInEx.Logging.ManualLogSource logger)
         {
@@ -33,9 +37,11 @@ namespace LiveGearPreview
             ItemsPanelWasClosedField = AccessTools.Field(typeof(ItemsPanel), "_wasClosed");
             EquipmentTabEquipmentField = AccessTools.Field(typeof(EquipmentTab), "_equipment");
             EquipmentTabInventoryControllerField = AccessTools.Field(typeof(EquipmentTab), "_inventoryController");
+            EquipmentTabSlotViewsField = AccessTools.Field(typeof(EquipmentTab), "_slotViews");
             PlayerModelViewLoaderField = AccessTools.Field(typeof(PlayerModelView), "_playerModelLoader");
             PlayerBodyItemInHandsField = AccessTools.Field(typeof(PlayerBody), "_itemInHands");
             MenuPlayerPoserWeaponAnimatorField = AccessTools.Field(typeof(MenuPlayerPoser), "_weaponAnimator");
+            MenuPlayerPoserAnimateField = AccessTools.Field(typeof(MenuPlayerPoser), "_animate");
 
             if (InventoryScreenControllerField == null ||
                 ItemsPanelCurrentTabField == null ||
@@ -46,9 +52,11 @@ namespace LiveGearPreview
                 ItemsPanelWasClosedField == null ||
                 EquipmentTabEquipmentField == null ||
                 EquipmentTabInventoryControllerField == null ||
+                EquipmentTabSlotViewsField == null ||
                 PlayerModelViewLoaderField == null ||
                 PlayerBodyItemInHandsField == null ||
-                MenuPlayerPoserWeaponAnimatorField == null)
+                MenuPlayerPoserWeaponAnimatorField == null ||
+                MenuPlayerPoserAnimateField == null)
             {
                 if (logger != null)
                     logger.LogError("One or more required EFT UI fields could not be resolved. Plugin disabled.");
@@ -91,6 +99,12 @@ namespace LiveGearPreview
             return EquipmentTabEquipmentField.GetValue(tab) as InventoryEquipment;
         }
 
+        internal static Dictionary<EquipmentSlot, SlotView> GetEquipmentTabSlotViews(EquipmentTab tab)
+        {
+            if (tab == null || EquipmentTabSlotViewsField == null) return null;
+            return EquipmentTabSlotViewsField.GetValue(tab) as Dictionary<EquipmentSlot, SlotView>;
+        }
+
         internal static PlayerModelLoader GetPlayerModelLoader(PlayerModelView view)
         {
             return PlayerModelViewLoaderField.GetValue(view) as PlayerModelLoader;
@@ -105,6 +119,12 @@ namespace LiveGearPreview
         {
             if (poser != null && MenuPlayerPoserWeaponAnimatorField != null)
                 MenuPlayerPoserWeaponAnimatorField.SetValue(poser, null);
+        }
+
+        internal static void SetMenuPlayerPoserAnimate(MenuPlayerPoser poser, bool animate)
+        {
+            if (poser != null && MenuPlayerPoserAnimateField != null)
+                MenuPlayerPoserAnimateField.SetValue(poser, animate);
         }
     }
 }

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using AnimationSystem;
 using Comfort.Common;
 using Diz.Binding;
 using Diz.Jobs;
@@ -27,6 +28,12 @@ namespace LiveGearPreview
             EquipmentSlot.Scabbard
         };
 
+        private const float ZoomStep = 0.12f;
+        private const float ZoomMinOffsetFromDefault = -1.5f;
+        private const float ZoomMinGapToModel = 0.45f;
+        private const float PanScaleBase = 0.6048f;
+        private const float PanRange = 1.2f;
+
         private EquipmentTab _equipmentTab;
         private ItemsPanel _itemsPanel;
         private Image _silhouetteImage;
@@ -37,8 +44,12 @@ namespace LiveGearPreview
         private PlayerModelView _modelView;
         private XCoordRotation _rotator;
         private DragTrigger _dragTrigger;
+        private ScrollTrigger _scrollTrigger;
         private Camera _modelCamera;
         private CameraImage _cameraImage;
+        private Vector3 _defaultCameraLocalPos;
+        private float _defaultCameraNearClip = 0.01f;
+        private bool _hasCameraDefaults;
 
         private PlayerVisualRepresentation _loadedVisual;
         private InventoryController _loadedController;
@@ -70,6 +81,8 @@ namespace LiveGearPreview
         private float _savedYaw = 180f;
         private bool _lastIsScavScreen;
         private bool _lastInRaid;
+        private readonly SlotLayoutManager _layoutManager = new SlotLayoutManager();
+        private readonly LayoutEditorWindow _editorWindow = new LayoutEditorWindow();
 
         internal void BindContext(ItemsPanel panel, EquipmentTab tab)
         {
@@ -91,6 +104,7 @@ namespace LiveGearPreview
             {
                 HideView();
                 RestoreSilhouette();
+                _layoutManager.RestoreVanilla(false);
                 return;
             }
 
@@ -101,6 +115,7 @@ namespace LiveGearPreview
             {
                 HideView();
                 RestoreSilhouette();
+                _layoutManager.RestoreVanilla(false);
                 return;
             }
 
@@ -112,12 +127,16 @@ namespace LiveGearPreview
             if (!EnsureViewCreated())
                 return;
 
+            _layoutManager.Attach(tab);
+            _layoutManager.ApplyConfiguredLayout();
+
             bool wasInactive = !_container.activeSelf;
             _container.SetActive(true);
             _modelView.gameObject.SetActive(true);
             if (_modelCamera != null)
                 _modelCamera.enabled = true;
             ApplyRotationSpeed();
+            ApplyWheelCameraSettings();
 
             PlayerVisualRepresentation visual = CreateVisual(profile, equipment);
             bool sameContext =
@@ -195,6 +214,7 @@ namespace LiveGearPreview
             {
                 HideView();
                 RestoreSilhouette();
+                _layoutManager.RestoreVanilla(false);
                 return;
             }
 
@@ -210,8 +230,53 @@ namespace LiveGearPreview
             else
                 RestoreSilhouette();
 
+            _layoutManager.ApplyConfiguredLayout();
             ApplyRotationSpeed();
+            ApplyWheelCameraSettings();
             ApplyLiveTransformSettings();
+        }
+
+        internal void ApplyAnimateLive()
+        {
+            if (_modelView == null || _modelView.ModelPlayerPoser == null)
+                return;
+
+            bool animate = Plugin.AnimateWeapon.Value;
+            MenuPlayerPoser poser = _modelView.ModelPlayerPoser;
+            ReflectionCache.SetMenuPlayerPoserAnimate(poser, animate);
+
+            if (!animate)
+            {
+                Animator bodyAnim = poser.PlayerAnimatorController;
+                if (bodyAnim != null)
+                    bodyAnim.SetInteger(PlayerAnimator.UI_RANDOM_TRANSITION, 0);
+            }
+
+            if (_modelView.LoadingComplete && _container != null && _container.activeInHierarchy)
+            {
+                _forceWeaponRefresh = true;
+                _weaponDirty = true;
+            }
+        }
+
+        internal void ApplyYawLive()
+        {
+            if (_rotator == null || _modelView == null || _modelView.ModelPlayerPoser == null)
+                return;
+            _rotator.SetRotation(180f + Plugin.DefaultYawOffset.Value);
+            _savedYaw = _rotator.CurrentYaw;
+            _hasSavedYaw = true;
+        }
+
+        private void OnGUI()
+        {
+            if (!Plugin.EnableLayoutEditor.Value || _equipmentTab == null || !_equipmentTab.gameObject.activeInHierarchy)
+                return;
+
+            if (_itemsPanel != null && ReflectionCache.GetItemsPanelTab(_itemsPanel) != ItemsPanel.EItemsTab.Gear)
+                return;
+
+            _editorWindow.OnGUI(_layoutManager);
         }
 
         private void LateUpdate()
@@ -224,15 +289,18 @@ namespace LiveGearPreview
                 _pendingWeaponTask = null;
                 _pendingWeaponItem = null;
 
-                if (!completed.IsFaulted && !completed.IsCanceled && completed.Result != null)
-                    AssetPoolObject.ReturnToPool(completed.Result, true);
+                GameObject preloadedGo = (!completed.IsFaulted && !completed.IsCanceled) ? completed.Result : null;
 
                 if (gen == _weaponSwapGen &&
                     _modelView != null &&
                     _modelView.LoadingComplete &&
                     _modelView.ModelPlayerPoser != null)
                 {
-                    ApplyWeaponToLoader(item);
+                    ApplyWeaponToLoader(item, preloadedGo);
+                }
+                else if (preloadedGo != null)
+                {
+                    AssetPoolObject.ReturnToPool(preloadedGo, true);
                 }
             }
 
@@ -266,6 +334,8 @@ namespace LiveGearPreview
 
             if (_dragTrigger != null)
                 _dragTrigger.onDrag -= OnDragModel;
+            if (_scrollTrigger != null)
+                _scrollTrigger.OnOnScroll -= OnScrollModel;
 
             if (_modelView != null)
             {
@@ -368,7 +438,7 @@ namespace LiveGearPreview
                 },
                 0f,
                 position,
-                true
+                Plugin.AnimateWeapon.Value
             );
             ObserveTaskExceptions(showTask);
         }
@@ -407,11 +477,20 @@ namespace LiveGearPreview
             }
 
             ApplyLiveTransformSettings();
+            ApplyWheelCameraSettings();
 
             _displayedWeapon = PlayerModelLoader.GetItemInHands(
                 _loadedVisual,
                 _loadedInRaid ? _loadedController : null);
 
+            PlayerModelLoader loader = ReflectionCache.GetPlayerModelLoader(_modelView);
+            if (_displayedWeapon != null && !(_displayedWeapon is EmptyHands) &&
+                loader != null && loader._weaponPrefab == null)
+            {
+                _forceWeaponRefresh = true;
+            }
+
+            ReflectionCache.SetMenuPlayerPoserAnimate(poser, Plugin.AnimateWeapon.Value);
             EnsureAnimatorsKeepState();
             SubscribeEquipmentEvents(_loadedEquipment, _loadedController);
             _weaponDirty = true;
@@ -471,14 +550,14 @@ namespace LiveGearPreview
 
             if (newWeapon == null || newWeapon is EmptyHands)
             {
-                ApplyWeaponToLoader(newWeapon);
+                ApplyWeaponToLoader(newWeapon, null);
                 return;
             }
 
             ObjectsFactory factory = Singleton<ObjectsFactory>.Instance;
             if (factory == null)
             {
-                ApplyWeaponToLoader(newWeapon);
+                ApplyWeaponToLoader(newWeapon, null);
                 return;
             }
 
@@ -492,9 +571,8 @@ namespace LiveGearPreview
 
             if (preloadTask != null && preloadTask.IsCompleted)
             {
-                if (!preloadTask.IsFaulted && !preloadTask.IsCanceled && preloadTask.Result != null)
-                    AssetPoolObject.ReturnToPool(preloadTask.Result, true);
-                ApplyWeaponToLoader(newWeapon);
+                GameObject preloadedGo = (!preloadTask.IsFaulted && !preloadTask.IsCanceled) ? preloadTask.Result : null;
+                ApplyWeaponToLoader(newWeapon, preloadedGo);
                 return;
             }
 
@@ -506,19 +584,27 @@ namespace LiveGearPreview
             }
             else
             {
-                ApplyWeaponToLoader(newWeapon);
+                ApplyWeaponToLoader(newWeapon, null);
             }
         }
 
-        private void ApplyWeaponToLoader(Item weapon)
+        private void ApplyWeaponToLoader(Item weapon, GameObject preloadedGo)
         {
             if (_modelView == null)
+            {
+                if (preloadedGo != null)
+                    AssetPoolObject.ReturnToPool(preloadedGo, true);
                 return;
+            }
 
             PlayerModelLoader loader = ReflectionCache.GetPlayerModelLoader(_modelView);
             MenuPlayerPoser poser = _modelView.ModelPlayerPoser;
             if (loader == null || poser == null)
+            {
+                if (preloadedGo != null)
+                    AssetPoolObject.ReturnToPool(preloadedGo, true);
                 return;
+            }
 
             if (loader._weaponPrefab != null)
             {
@@ -526,15 +612,21 @@ namespace LiveGearPreview
                 loader._weaponPrefab = null;
             }
 
-            if (weapon == null || weapon is EmptyHands)
-                ReflectionCache.ClearMenuPlayerPoserWeaponAnimator(poser);
+            ReflectionCache.ClearMenuPlayerPoserWeaponAnimator(poser);
 
             Animator bodyAnim = poser.GetComponent<Animator>();
             if (bodyAnim != null)
                 bodyAnim.Rebind();
 
             float yaw = _rotator != null ? _rotator.CurrentYaw : _savedYaw;
-            loader.CreateWeapon(0.2f, true, weapon, LayersMaskController.WeaponPreview);
+            AttachWeaponToLoader(
+                loader,
+                poser,
+                weapon,
+                preloadedGo,
+                0.2f,
+                Plugin.AnimateWeapon.Value,
+                LayersMaskController.WeaponPreview);
 
             if (_rotator != null)
             {
@@ -545,6 +637,112 @@ namespace LiveGearPreview
 
             ApplyLiveTransformSettings();
             EnsureAnimatorsKeepState();
+        }
+
+        private static void AttachWeaponToLoader(
+            PlayerModelLoader loader,
+            MenuPlayerPoser poser,
+            Item weapon,
+            GameObject preloadedGo,
+            float animatorDeltatime,
+            bool animateWeapon,
+            int layer)
+        {
+            loader._weaponAnimator = null;
+            TransformLinks transformLinks = null;
+
+            if (weapon != null && !(weapon is EmptyHands))
+            {
+                GameObject itemGo = preloadedGo;
+                if (itemGo == null)
+                {
+                    ObjectsFactory factory = Singleton<ObjectsFactory>.Instance;
+                    if (factory != null)
+                        itemGo = factory.CreateItem(weapon, true);
+                }
+
+                if (itemGo != null)
+                    loader._weaponPrefab = itemGo.GetComponent<WeaponPrefab>();
+
+                if (loader._weaponPrefab != null)
+                {
+                    Transform weaponTransform = loader._weaponPrefab.transform;
+                    weaponTransform.SetParent(poser.PBones.Ribcage.Original, false);
+                    weaponTransform.localPosition = Vector3.zero;
+                    weaponTransform.localRotation = Quaternion.identity;
+                    loader._weaponPrefab.gameObject.SetActive(true);
+                    loader._weaponPrefab.Init(null, true);
+                    transformLinks = loader._weaponPrefab.Hierarchy;
+                    if (transformLinks != null)
+                    {
+                        Animator weaponAnimComp = transformLinks.GetComponent<Animator>();
+                        loader._weaponAnimator = UnityAnimatorWrapper.Create(weaponAnimComp);
+                    }
+                }
+            }
+
+            int weaponType = -1;
+            if (weapon != null && !(weapon is EmptyHands) && loader._weaponPrefab != null)
+            {
+                if (weapon is Pistol)
+                    weaponType = 1;
+                else if (weapon is ThrowWeap)
+                    weaponType = 2;
+                else if (weapon.GetItemComponent<KnifeComponent>() != null)
+                    weaponType = 3;
+                else
+                    weaponType = 0;
+            }
+
+            Animator bodyAnim = poser.GetComponent<Animator>();
+            if (bodyAnim != null)
+            {
+                bodyAnim.SetLayerWeight(11, 1f);
+                bodyAnim.SetInteger(PlayerAnimator.WEAPON_TYPE, weaponType);
+                bodyAnim.SetFloat(PlayerAnimator.WEAPON_TYPE_FLOAT_HASH, (float)weaponType);
+                bodyAnim.SetFloat(PlayerAnimator.UI_WEAPON_TYPE, (float)weaponType);
+                bodyAnim.Update(animatorDeltatime * 5f);
+            }
+
+            bool canReload = false;
+            bool canCheckChamber = false;
+            if (loader._weaponAnimator != null)
+            {
+                loader._weaponAnimator.enabled = true;
+                loader._weaponAnimator.Play("PATROL", 1, 0f);
+
+                Weapon w = weapon as Weapon;
+                if (w != null)
+                {
+                    loader.Fold(loader._weaponAnimator, w.Folded);
+                    AnimationControllerParametersTable.SetAmmoInMag(loader._weaponAnimator, (float)w.GetMaxMagazineCount());
+                    Magazine mag = w.GetCurrentMagazine();
+                    AnimationControllerParametersTable.SetMagInWeapon(loader._weaponAnimator, mag != null);
+                    canReload = mag != null &&
+                        w.ReloadMode != Weapon.EReloadMode.OnlyBarrel &&
+                        w.ReloadMode != Weapon.EReloadMode.InternalMagazine &&
+                        !(w is RocketLauncher);
+                    AnimationControllerParametersTable.SetAmmoInChamber(loader._weaponAnimator, (float)w.ChamberAmmoCount);
+                    canCheckChamber = !(w is RocketLauncher);
+                    if (mag != null)
+                    {
+                        AnimationControllerParametersTable.SetRelTypeOld(loader._weaponAnimator, (float)mag.magAnimationIndex);
+                        AnimationControllerParametersTable.SetRelTypeNew(loader._weaponAnimator, (float)mag.magAnimationIndex);
+                    }
+                }
+
+                loader._weaponAnimator.Update(3f);
+            }
+
+            poser.ChangeWeapon(
+                loader._weaponPrefab != null ? loader._weaponPrefab.AnimationEventsEmitter : null,
+                loader._weaponAnimator,
+                transformLinks,
+                canReload,
+                canCheckChamber,
+                animateWeapon);
+
+            TransformTools.SetLayersRecursively(poser.gameObject, layer);
         }
 
         private void EnsureAnimatorsKeepState()
@@ -692,6 +890,7 @@ namespace LiveGearPreview
                 typeof(LayoutElement),
                 typeof(Image),
                 typeof(DragTrigger),
+                typeof(ScrollTrigger),
                 typeof(XCoordRotation));
 
             RectTransform containerRect = _container.GetComponent<RectTransform>();
@@ -736,6 +935,9 @@ namespace LiveGearPreview
             _dragTrigger = _container.GetComponent<DragTrigger>();
             _dragTrigger.onDrag += OnDragModel;
 
+            _scrollTrigger = _container.GetComponent<ScrollTrigger>();
+            _scrollTrigger.OnOnScroll += OnScrollModel;
+
             GameObject modelGo = Instantiate(template.gameObject, _container.transform, false);
             modelGo.name = "LiveGearPreviewModelView";
             _modelView = modelGo.GetComponent<PlayerModelView>();
@@ -760,6 +962,10 @@ namespace LiveGearPreview
             {
                 _modelCamera.gameObject.SetActive(true);
                 _modelCamera.enabled = true;
+                _defaultCameraLocalPos = _modelCamera.transform.localPosition;
+                _defaultCameraNearClip = _modelCamera.nearClipPlane;
+                _hasCameraDefaults = true;
+                ApplyWheelCameraSettings();
             }
 
             CameraImage existingCamImg = modelGo.GetComponentInChildren<CameraImage>(true);
@@ -810,14 +1016,67 @@ namespace LiveGearPreview
 
         private void OnDragModel(PointerEventData pointerData)
         {
-            if (pointerData == null || pointerData.button != PointerEventData.InputButton.Left)
-                return;
-            if (_rotator == null || _modelView == null || !_modelView.LoadingComplete)
+            if (pointerData == null || _modelView == null || !_modelView.LoadingComplete)
                 return;
 
-            _rotator.Rotate(pointerData.delta.x);
-            _savedYaw = _rotator.CurrentYaw;
-            _hasSavedYaw = true;
+            if (pointerData.button == PointerEventData.InputButton.Left)
+            {
+                if (_rotator == null) return;
+                _rotator.Rotate(pointerData.delta.x);
+                _savedYaw = _rotator.CurrentYaw;
+                _hasSavedYaw = true;
+                return;
+            }
+
+            if (pointerData.button == PointerEventData.InputButton.Middle &&
+                Plugin.EnableWheelCameraControl.Value &&
+                _modelCamera != null)
+            {
+                Transform camTransform = _modelCamera.transform;
+                Vector3 localPos = camTransform.localPosition;
+                float dist = Mathf.Max(ZoomMinGapToModel, Mathf.Abs(Plugin.PositionZ.Value - localPos.z));
+                float scale = (PanScaleBase / Mathf.Max(1, Screen.height)) * dist;
+                camTransform.position += camTransform.up * (pointerData.delta.y * scale * -1f);
+
+                localPos = camTransform.localPosition;
+                float baseY = _hasCameraDefaults ? _defaultCameraLocalPos.y : 0f;
+                localPos.y = Mathf.Clamp(localPos.y, baseY - PanRange, baseY + PanRange);
+                camTransform.localPosition = localPos;
+            }
+        }
+
+        private void OnScrollModel(PointerEventData pointerData)
+        {
+            if (pointerData == null || !Plugin.EnableWheelCameraControl.Value)
+                return;
+            if (_modelCamera == null || _modelView == null || !_modelView.LoadingComplete)
+                return;
+
+            Transform camTransform = _modelCamera.transform;
+            camTransform.position += camTransform.forward * (pointerData.scrollDelta.y * ZoomStep);
+
+            Vector3 localPos = camTransform.localPosition;
+            float baseZ = _hasCameraDefaults ? _defaultCameraLocalPos.z : 0f;
+            float minZ = baseZ + ZoomMinOffsetFromDefault;
+            float maxZ = Mathf.Max(baseZ + 0.5f, Plugin.PositionZ.Value - ZoomMinGapToModel);
+            localPos.z = Mathf.Clamp(localPos.z, minZ, maxZ);
+            camTransform.localPosition = localPos;
+        }
+
+        private void ApplyWheelCameraSettings()
+        {
+            if (_modelCamera == null)
+                return;
+
+            if (Plugin.EnableWheelCameraControl.Value)
+            {
+                _modelCamera.nearClipPlane = 0.01f;
+            }
+            else if (_hasCameraDefaults)
+            {
+                _modelCamera.transform.localPosition = _defaultCameraLocalPos;
+                _modelCamera.nearClipPlane = _defaultCameraNearClip;
+            }
         }
 
         private void FindSilhouetteImage()

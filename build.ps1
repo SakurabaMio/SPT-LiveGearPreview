@@ -12,6 +12,7 @@ $managed = Join-Path $game 'EscapeFromTarkov_Data\Managed'
 
 $coreDlls = @('BepInEx.dll', '0Harmony.dll') | ForEach-Object { Join-Path $core $_ }
 $managedDlls = @(
+    'AnimationSystem.Types.dll',
     'Assembly-CSharp.dll',
     'Assembly-CSharp-firstpass.dll',
     'Comfort.dll',
@@ -23,6 +24,9 @@ $managedDlls = @(
     'UnityEngine.dll',
     'UnityEngine.CoreModule.dll',
     'UnityEngine.AnimationModule.dll',
+    'UnityEngine.IMGUIModule.dll',
+    'UnityEngine.InputLegacyModule.dll',
+    'UnityEngine.TextRenderingModule.dll',
     'UnityEngine.UI.dll',
     'UnityEngine.UIModule.dll',
     'netstandard.dll'
@@ -43,6 +47,8 @@ $references = @($assemblies | ForEach-Object { '/reference:' + $_ })
 $sources = @(
     (Join-Path $PSScriptRoot 'src\Localization.cs'),
     (Join-Path $PSScriptRoot 'src\ReflectionCache.cs'),
+    (Join-Path $PSScriptRoot 'src\SlotLayoutManager.cs'),
+    (Join-Path $PSScriptRoot 'src\LayoutEditorWindow.cs'),
     (Join-Path $PSScriptRoot 'src\GearModelController.cs'),
     (Join-Path $PSScriptRoot 'src\Patches.cs'),
     (Join-Path $PSScriptRoot 'src\Plugin.cs')

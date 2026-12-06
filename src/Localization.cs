@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Reflection;
 using BepInEx.Configuration;
 using HarmonyLib;
-using UnityEngine;
 
 namespace LiveGearPreview
 {
@@ -22,6 +21,14 @@ namespace LiveGearPreview
     {
         internal const string LangEn = "English";
         internal const string LangZh = "中文";
+        internal const string LangRu = "Русский";
+
+        internal enum MenuLang
+        {
+            En,
+            Zh,
+            Ru
+        }
 
         private sealed class EntryText
         {
@@ -29,10 +36,13 @@ namespace LiveGearPreview
             internal ConfigurationManagerAttributes Attr;
             internal string CategoryZh;
             internal string CategoryEn;
+            internal string CategoryRu;
             internal string NameZh;
             internal string NameEn;
+            internal string NameRu;
             internal string DescZh;
             internal string DescEn;
+            internal string DescRu;
         }
 
         private static readonly List<EntryText> Entries = new List<EntryText>(16);
@@ -40,9 +50,9 @@ namespace LiveGearPreview
 
         internal static ConfigurationManagerAttributes Register(
             int order,
-            string categoryZh, string categoryEn,
-            string nameZh, string nameEn,
-            string descZh, string descEn)
+            string categoryZh, string categoryEn, string categoryRu,
+            string nameZh, string nameEn, string nameRu,
+            string descZh, string descEn, string descRu)
         {
             ConfigurationManagerAttributes attr = new ConfigurationManagerAttributes
             {
@@ -54,14 +64,17 @@ namespace LiveGearPreview
                 Attr = attr,
                 CategoryZh = categoryZh,
                 CategoryEn = categoryEn,
+                CategoryRu = categoryRu,
                 NameZh = nameZh,
                 NameEn = nameEn,
+                NameRu = nameRu,
                 DescZh = descZh,
-                DescEn = descEn
+                DescEn = descEn,
+                DescRu = descRu
             };
 
             Entries.Add(entry);
-            ApplyToEntry(entry, IsChinese());
+            ApplyToEntry(entry, GetCurrentLang());
             return attr;
         }
 
@@ -72,7 +85,7 @@ namespace LiveGearPreview
                 if (Entries[i].Attr == attr)
                 {
                     Entries[i].ConfigEntry = configEntry;
-                    ApplyToEntry(Entries[i], IsChinese());
+                    ApplyToEntry(Entries[i], GetCurrentLang());
                     return;
                 }
             }
@@ -83,28 +96,55 @@ namespace LiveGearPreview
             Entries.Clear();
         }
 
-        internal static bool IsChinese()
+        internal static MenuLang GetCurrentLang()
         {
             if (Plugin.Language == null)
-                return false;
+                return MenuLang.En;
 
-            return string.Equals(Plugin.Language.Value, LangZh, StringComparison.OrdinalIgnoreCase);
+            string val = Plugin.Language.Value;
+            if (string.Equals(val, LangZh, StringComparison.OrdinalIgnoreCase))
+                return MenuLang.Zh;
+            if (string.Equals(val, LangRu, StringComparison.OrdinalIgnoreCase))
+                return MenuLang.Ru;
+            return MenuLang.En;
         }
 
         internal static void ApplyAll()
         {
-            bool zh = IsChinese();
+            MenuLang lang = GetCurrentLang();
             for (int i = 0; i < Entries.Count; i++)
             {
-                ApplyToEntry(Entries[i], zh);
+                ApplyToEntry(Entries[i], lang);
             }
         }
 
-        private static void ApplyToEntry(EntryText entry, bool zh)
+        private static void ApplyToEntry(EntryText entry, MenuLang lang)
         {
-            string desc = zh ? entry.DescZh : entry.DescEn;
-            entry.Attr.Category = zh ? entry.CategoryZh : entry.CategoryEn;
-            entry.Attr.DispName = zh ? entry.NameZh : entry.NameEn;
+            string cat;
+            string name;
+            string desc;
+
+            switch (lang)
+            {
+                case MenuLang.Zh:
+                    cat = entry.CategoryZh;
+                    name = entry.NameZh;
+                    desc = entry.DescZh;
+                    break;
+                case MenuLang.Ru:
+                    cat = entry.CategoryRu;
+                    name = entry.NameRu;
+                    desc = entry.DescRu;
+                    break;
+                default:
+                    cat = entry.CategoryEn;
+                    name = entry.NameEn;
+                    desc = entry.DescEn;
+                    break;
+            }
+
+            entry.Attr.Category = cat;
+            entry.Attr.DispName = name;
             entry.Attr.Description = desc;
 
             if (ConfigDescField != null && entry.ConfigEntry != null && entry.ConfigEntry.Description != null)

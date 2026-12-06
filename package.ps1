@@ -7,7 +7,7 @@ param(
 $ErrorActionPreference = 'Stop'
 & (Join-Path $PSScriptRoot 'build.ps1') -GamePath $GamePath | Out-Null
 
-$version = '1.0.0'
+$version = '1.1.0'
 $dllPath = Join-Path $PSScriptRoot 'artifacts\bin\LiveGearPreview.dll'
 $stageRoot = Join-Path $PSScriptRoot 'artifacts\package'
 $pluginsDir = Join-Path $stageRoot 'BepInEx\plugins'
