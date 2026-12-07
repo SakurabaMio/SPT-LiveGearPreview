@@ -67,12 +67,14 @@ namespace LiveGearPreview
         private MongoID _custHands;
 
         private Item _displayedWeapon;
+        private string _displayedWeaponVisualHash;
         private Action _weaponChildrenUnsub;
         private readonly List<Action> _slotUnsubs = new List<Action>(4);
         private InventoryController _subscribedEventController;
 
         private volatile bool _weaponDirty;
         private volatile bool _weaponModsDirty;
+        private int _modRefreshDelayFrames;
         private bool _forceWeaponRefresh;
         private int _weaponSwapGen;
         private Task _pendingBundleTask;
@@ -88,6 +90,9 @@ namespace LiveGearPreview
         private bool _lastInRaid;
         private readonly SlotLayoutManager _layoutManager = new SlotLayoutManager();
         private readonly LayoutEditorWindow _editorWindow = new LayoutEditorWindow();
+
+        internal bool LastInRaid { get { return _lastInRaid; } }
+        internal bool LastIsScavScreen { get { return _lastIsScavScreen; } }
 
         internal void BindContext(ItemsPanel panel, EquipmentTab tab)
         {
@@ -107,7 +112,10 @@ namespace LiveGearPreview
                 (!isScavScreen && inRaid && !Plugin.ShowInRaid.Value) ||
                 (!isScavScreen && !inRaid && !Plugin.ShowInMenu.Value))
             {
-                HideView();
+                if (inRaid)
+                    Cleanup();
+                else
+                    HideView();
                 RestoreSilhouette();
                 _layoutManager.RestoreVanilla(false);
                 return;
@@ -158,9 +166,27 @@ namespace LiveGearPreview
                 ApplyLiveTransformSettings();
                 EnsureAnimatorsKeepState();
                 SubscribeEquipmentEvents(equipment, controller);
-                if (wasInactive)
-                    _forceWeaponRefresh = true;
-                _weaponDirty = true;
+
+                Item desiredWeapon = ResolveDesiredWeapon();
+                string desiredHash = ComputeWeaponVisualSignature(desiredWeapon);
+                PlayerModelLoader existingLoader = ReflectionCache.GetPlayerModelLoader(_modelView);
+                bool missingPrefab = desiredWeapon != null && !(desiredWeapon is EmptyHands) &&
+                    (existingLoader == null || existingLoader._weaponPrefab == null);
+
+                if (missingPrefab ||
+                    desiredWeapon != _displayedWeapon ||
+                    _weaponModsDirty ||
+                    !string.Equals(desiredHash, _displayedWeaponVisualHash, StringComparison.Ordinal))
+                {
+                    if (missingPrefab)
+                        _forceWeaponRefresh = true;
+                    _weaponDirty = true;
+                }
+                else
+                {
+                    _weaponDirty = false;
+                    _forceWeaponRefresh = false;
+                }
                 return;
             }
 
@@ -169,11 +195,32 @@ namespace LiveGearPreview
 
         internal void HideView()
         {
+            if (_modelCamera != null)
+                _modelCamera.enabled = false;
+
             if (_container != null && _container.activeSelf)
                 _container.SetActive(false);
 
             if (!Plugin.Enabled.Value || !Plugin.HideSilhouette.Value)
                 RestoreSilhouette();
+        }
+
+        internal void SuspendForClose()
+        {
+            _weaponSwapGen++;
+            _weaponDirty = false;
+            _weaponModsDirty = false;
+            _modRefreshDelayFrames = 0;
+            _forceWeaponRefresh = false;
+            CancelPendingWeaponOps();
+
+            if (_subscribedEventController != null)
+            {
+                _subscribedEventController.RefreshItemEvent -= OnControllerRefreshItem;
+                _subscribedEventController = null;
+            }
+
+            HideView();
         }
 
         internal void Cleanup()
@@ -182,6 +229,7 @@ namespace LiveGearPreview
             _weaponSwapGen++;
             _weaponDirty = false;
             _weaponModsDirty = false;
+            _modRefreshDelayFrames = 0;
             _forceWeaponRefresh = false;
             CancelPendingWeaponOps();
             ReleaseHeldWeaponBundleToken();
@@ -192,6 +240,7 @@ namespace LiveGearPreview
             _loadedVisual = null;
             _loadedProfileId = null;
             _displayedWeapon = null;
+            _displayedWeaponVisualHash = null;
 
             UnsubscribeEquipmentEvents();
 
@@ -221,6 +270,13 @@ namespace LiveGearPreview
                 HideView();
                 RestoreSilhouette();
                 _layoutManager.RestoreVanilla(false);
+                return;
+            }
+
+            if (_hasLoadedModel && _loadedInRaid && !Plugin.CacheInRaid.Value &&
+                (_container == null || !_container.activeInHierarchy))
+            {
+                Cleanup();
                 return;
             }
 
@@ -349,6 +405,19 @@ namespace LiveGearPreview
             if (_modelView == null || !_modelView.LoadingComplete || _modelView.ModelPlayerPoser == null)
                 return;
 
+            if (_modRefreshDelayFrames > 0)
+            {
+                _modRefreshDelayFrames--;
+                return;
+            }
+
+            if (_loadedInRaid &&
+                _loadedController != null &&
+                (_loadedController.HasAnyHandsAction() || _loadedController.HasUninterruptibleAction()))
+            {
+                return;
+            }
+
             _weaponDirty = false;
             bool modsDirty = _weaponModsDirty;
             bool forceRefresh = _forceWeaponRefresh;
@@ -359,6 +428,14 @@ namespace LiveGearPreview
                 return;
 
             Item desiredWeapon = ResolveDesiredWeapon();
+            string desiredHash = ComputeWeaponVisualSignature(desiredWeapon);
+            if (!forceRefresh &&
+                desiredWeapon == _displayedWeapon &&
+                string.Equals(desiredHash, _displayedWeaponVisualHash, StringComparison.Ordinal))
+            {
+                return;
+            }
+
             if (desiredWeapon == _displayedWeapon && !modsDirty && !forceRefresh)
                 return;
 
@@ -506,7 +583,7 @@ namespace LiveGearPreview
             SnapshotCustomization(profile.Customization);
 
             int gen = ++_loadGeneration;
-            InventoryController weaponResolveController = inRaid ? controller : null;
+            InventoryController weaponResolveController = ResolveWeaponControllerForModelLoad(inRaid, controller, equipment);
             Vector3 position = GetConfiguredPosition();
 
             Task showTask = _modelView.Show(
@@ -561,7 +638,8 @@ namespace LiveGearPreview
 
             _displayedWeapon = PlayerModelLoader.GetItemInHands(
                 _loadedVisual,
-                _loadedInRaid ? _loadedController : null);
+                ResolveWeaponControllerForModelLoad(_loadedInRaid, _loadedController, _loadedEquipment));
+            _displayedWeaponVisualHash = ComputeWeaponVisualSignature(_displayedWeapon);
 
             PlayerModelLoader loader = ReflectionCache.GetPlayerModelLoader(_modelView);
             if (_displayedWeapon != null && !(_displayedWeapon is EmptyHands) &&
@@ -574,6 +652,17 @@ namespace LiveGearPreview
             EnsureAnimatorsKeepState();
             SubscribeEquipmentEvents(_loadedEquipment, _loadedController);
             _weaponDirty = true;
+        }
+
+        private static InventoryController ResolveWeaponControllerForModelLoad(
+            bool inRaid,
+            InventoryController controller,
+            InventoryEquipment equipment)
+        {
+            if (!inRaid || controller == null || equipment == null)
+                return null;
+
+            return IsItemInEquipmentWeaponSlots(controller.ItemInHands, equipment) ? controller : null;
         }
 
         private Item ResolveDesiredWeapon()
@@ -611,6 +700,7 @@ namespace LiveGearPreview
             UnsubscribeHeldWeaponChildren();
 
             _displayedWeapon = newWeapon;
+            _displayedWeaponVisualHash = ComputeWeaponVisualSignature(newWeapon);
             SubscribeHeldWeaponChildren(newWeapon);
 
             if (newWeapon == null || newWeapon is EmptyHands)
@@ -624,9 +714,10 @@ namespace LiveGearPreview
             DependencyGraph<IEasyBundle>.Token bundleToken = null;
             if (easyAssets != null && bundlePaths != null && bundlePaths.Length > 0)
             {
+                bool allLoaded = AreAllBundlesLoaded(easyAssets, bundlePaths);
                 bundleToken = easyAssets.Retain(bundlePaths, null, CancellationToken.None);
                 Task bundleTask = EasyAssetsExtensions.LoadBundles(bundleToken);
-                if (bundleTask != null && !bundleTask.IsCompleted)
+                if (!allLoaded && bundleTask != null && !bundleTask.IsCompleted)
                 {
                     _pendingBundleTask = bundleTask;
                     _pendingBundleToken = bundleToken;
@@ -645,6 +736,39 @@ namespace LiveGearPreview
             }
 
             StartCreateItemForSwap(newWeapon, bundleToken, gen);
+        }
+
+        private static bool AreAllBundlesLoaded(IEasyAssets easyAssets, string[] bundlePaths)
+        {
+            if (easyAssets == null || bundlePaths == null)
+                return false;
+
+            for (int i = 0; i < bundlePaths.Length; i++)
+            {
+                if (!EasyAssetsExtensions.IsAssetLoaded(easyAssets, bundlePaths[i]))
+                    return false;
+            }
+            return true;
+        }
+
+        private static string ComputeWeaponVisualSignature(Item weapon)
+        {
+            if (weapon == null || weapon is EmptyHands)
+                return string.Empty;
+
+            System.Text.StringBuilder sb = new System.Text.StringBuilder(128);
+            sb.Append(weapon.Id);
+            Weapon w = weapon as Weapon;
+            if (w != null)
+                sb.Append(w.Folded ? "|F1" : "|F0");
+
+            foreach (Item child in weapon.GetAllVisibleItems())
+            {
+                if (child == null) continue;
+                sb.Append(';');
+                sb.Append(child.Id);
+            }
+            return sb.ToString();
         }
 
         private void StartCreateItemForSwap(
@@ -767,6 +891,9 @@ namespace LiveGearPreview
                 _rotator.SetRotation(yaw);
                 _savedYaw = _rotator.CurrentYaw;
             }
+
+            _displayedWeapon = weapon;
+            _displayedWeaponVisualHash = ComputeWeaponVisualSignature(weapon);
 
             ApplyLiveTransformSettings();
             EnsureAnimatorsKeepState();
@@ -967,12 +1094,17 @@ namespace LiveGearPreview
 
         private void OnWeaponSlotChanged(Item _)
         {
+            _modRefreshDelayFrames = 0;
             _weaponDirty = true;
         }
 
         private void OnHeldWeaponChildrenChanged(Item _)
         {
+            if (_container == null || !_container.activeInHierarchy)
+                return;
+
             _weaponModsDirty = true;
+            _modRefreshDelayFrames = 1;
             _weaponDirty = true;
         }
 
@@ -981,9 +1113,14 @@ namespace LiveGearPreview
             if (args == null || args.Item == null || _displayedWeapon == null)
                 return;
 
+            if (_container == null || !_container.activeInHierarchy)
+                return;
+
             if (args.Item == _displayedWeapon || IsChildOfItem(args.Item, _displayedWeapon))
             {
                 _weaponModsDirty = true;
+                if (_modRefreshDelayFrames < 1)
+                    _modRefreshDelayFrames = 1;
                 _weaponDirty = true;
             }
         }

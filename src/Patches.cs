@@ -45,6 +45,11 @@ namespace LiveGearPreview
                 harmony,
                 AccessTools.DeclaredMethod(typeof(EquipmentTab), "Hide"),
                 postfix: "OnEquipmentTabHide");
+
+            PatchRequired(
+                harmony,
+                AccessTools.DeclaredMethod(typeof(GameWorld), "Dispose"),
+                prefix: "OnGameWorldDispose");
         }
 
         private static void PatchRequired(Harmony harmony, MethodInfo target, string prefix = null, string postfix = null)
@@ -74,7 +79,10 @@ namespace LiveGearPreview
             try
             {
                 if (__instance != null)
-                    Plugin.CleanupForItemsPanel(__instance._itemsPanel);
+                {
+                    bool inRaid = ReflectionCache.IsInventoryInRaid(__instance);
+                    Plugin.CleanupForItemsPanel(__instance._itemsPanel, inRaid, false);
+                }
             }
             catch (Exception ex)
             {
@@ -87,7 +95,7 @@ namespace LiveGearPreview
             try
             {
                 if (__instance != null)
-                    Plugin.CleanupForItemsPanel(__instance._itemsPanel);
+                    Plugin.CleanupForItemsPanel(__instance._itemsPanel, false, true);
             }
             catch (Exception ex)
             {
@@ -139,6 +147,21 @@ namespace LiveGearPreview
             catch (Exception ex)
             {
                 Plugin.LogError("OnEquipmentTabHide failed: " + ex);
+            }
+        }
+
+        private static void OnGameWorldDispose(GameWorld __instance)
+        {
+            try
+            {
+                if (__instance == null || __instance is HideoutGameWorld)
+                    return;
+
+                Plugin.CleanupRaidControllers();
+            }
+            catch (Exception ex)
+            {
+                Plugin.LogError("OnGameWorldDispose failed: " + ex);
             }
         }
     }

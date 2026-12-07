@@ -84,6 +84,7 @@ namespace LiveGearPreview
         private RectTransform _tabRect;
         private bool _captured;
         private bool _isCustomApplied;
+        private bool _layoutDirty = true;
         private string _appliedLayoutMode;
         private Vector2 _tabRefSize;
 
@@ -101,6 +102,7 @@ namespace LiveGearPreview
                 _originals.Clear();
                 _captured = false;
                 _isCustomApplied = false;
+                _layoutDirty = true;
                 _appliedLayoutMode = null;
             }
 
@@ -213,6 +215,7 @@ namespace LiveGearPreview
                 ApplySlot(slot);
             }
             _isCustomApplied = true;
+            _layoutDirty = false;
         }
 
         internal void ApplySlot(EquipmentSlot slot)
@@ -315,6 +318,7 @@ namespace LiveGearPreview
             }
 
             _isCustomApplied = false;
+            _layoutDirty = false;
             _appliedLayoutMode = Plugin.LayoutVanilla;
         }
 
@@ -335,11 +339,33 @@ namespace LiveGearPreview
             }
 
             if (!string.Equals(_appliedLayoutMode, Plugin.LayoutPerimeter, StringComparison.Ordinal))
+            {
                 LoadPerimeterPreset();
-            else
+            }
+            else if (_layoutDirty || !_isCustomApplied || NeedsPerimeterRelayout())
+            {
                 ApplyWorkingLayout();
+            }
 
             _appliedLayoutMode = Plugin.LayoutPerimeter;
+        }
+
+        private bool NeedsPerimeterRelayout()
+        {
+            OriginalSlotState orig;
+            SlotRectData data;
+            if (!_originals.TryGetValue(EquipmentSlot.Headwear, out orig) ||
+                !_working.TryGetValue(EquipmentSlot.Headwear, out data))
+                return false;
+
+            if (orig.Rect == null || _tab == null)
+                return false;
+
+            if (orig.Rect.parent != _tab.transform)
+                return true;
+
+            Vector2 delta = orig.Rect.anchoredPosition - new Vector2(data.X, data.Y);
+            return delta.sqrMagnitude > 0.5f;
         }
 
         internal void LoadPerimeterPreset()

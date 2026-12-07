@@ -8,14 +8,14 @@ using EFT.UI;
 using HarmonyLib;
 using UnityEngine;
 
-[assembly: System.Reflection.AssemblyVersion("1.1.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.1.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.2.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.2.0.0")]
 [assembly: System.Reflection.AssemblyTitle("Live Gear Preview")]
 [assembly: System.Reflection.AssemblyCompany("SakurabaMio")]
 
 namespace LiveGearPreview
 {
-    [BepInPlugin(Id, "Live Gear Preview", "1.1.0")]
+    [BepInPlugin(Id, "Live Gear Preview", "1.2.0")]
     [BepInProcess("EscapeFromTarkov.exe")]
     public sealed class Plugin : BaseUnityPlugin
     {
@@ -29,6 +29,7 @@ namespace LiveGearPreview
         internal static ConfigEntry<string> LayoutMode;
         internal static ConfigEntry<bool> ShowInMenu;
         internal static ConfigEntry<bool> ShowInRaid;
+        internal static ConfigEntry<bool> CacheInRaid;
         internal static ConfigEntry<bool> ShowInScavTransfer;
         internal static ConfigEntry<bool> HideSilhouette;
         internal static ConfigEntry<bool> AnimateWeapon;
@@ -148,14 +149,27 @@ namespace LiveGearPreview
                 "Visibility",
                 "ShowInRaid",
                 true,
-                "Show the 3D character model on the GEAR tab while in raid (automatically released when closing inventory).",
+                "Show the 3D character model on the GEAR tab while in raid.",
                 null,
                 70,
                 "显示范围", "Visibility", "Видимость",
                 "在战局内背包显示", "Show in Raid Inventory", "Показывать в рейде",
-                "在战局内打开背包 GEAR 页面时显示 3D 角色模型（关闭背包即释放，不影响战局帧率）。",
-                "Show the 3D character model on the GEAR tab while in raid (automatically released when closing inventory).",
-                "Показывать 3D-модель персонажа на вкладке СНАРЯЖЕНИЕ во время рейда (выгружается при закрытии инвентаря без влияния на FPS).");
+                "在战局内打开背包 GEAR 页面时显示 3D 角色模型。",
+                "Show the 3D character model on the GEAR tab while in raid.",
+                "Показывать 3D-модель персонажа на вкладке СНАРЯЖЕНИЕ во время рейда.");
+
+            CacheInRaid = BindSetting(
+                "Visibility",
+                "CacheInRaid",
+                true,
+                "Keep the 3D character preview cached while hidden between Tab presses during a raid (0 FPS impact when closed, freed automatically at raid end).",
+                null,
+                65,
+                "显示范围", "Visibility", "Видимость",
+                "战局内缓存角色预览", "Cache Preview During Raid", "Кэшировать модель в рейде",
+                "开启后同局内关闭背包仅隐藏模型而不销毁，战局后期重开背包也能秒开（战局结束时自动释放）；关闭则每次关背包立即释放。",
+                "Keep the 3D preview cached (hidden with 0 FPS cost) between Tab presses during a raid for instant reopen, releasing automatically at raid end.",
+                "Сохранять 3D-модель скрытой (0 нагрузки на FPS) при закрытии инвентаря в рейде для мгновенного открытия и выгружать по завершении рейда.");
 
             ShowInScavTransfer = BindSetting(
                 "Visibility",
@@ -516,14 +530,47 @@ namespace LiveGearPreview
                 controller.HideView();
         }
 
-        internal static void CleanupForItemsPanel(ItemsPanel panel)
+        internal static void CleanupForItemsPanel(ItemsPanel panel, bool isRaidClose, bool forceFullCleanup)
         {
             if (panel == null || panel._equipmentPanel == null)
                 return;
 
             GearModelController controller = panel._equipmentPanel.GetComponent<GearModelController>();
-            if (controller != null)
+            if (controller == null)
+                return;
+
+            if (forceFullCleanup || controller.LastIsScavScreen)
+            {
                 controller.Cleanup();
+                return;
+            }
+
+            if (isRaidClose || controller.LastInRaid)
+            {
+                if (CacheInRaid != null && CacheInRaid.Value)
+                    controller.SuspendForClose();
+                else
+                    controller.Cleanup();
+                return;
+            }
+
+            controller.SuspendForClose();
+        }
+
+        internal static void CleanupRaidControllers()
+        {
+            for (int i = Controllers.Count - 1; i >= 0; i--)
+            {
+                GearModelController controller = Controllers[i];
+                if (controller == null)
+                {
+                    Controllers.RemoveAt(i);
+                    continue;
+                }
+
+                if (controller.LastInRaid || controller.LastIsScavScreen)
+                    controller.Cleanup();
+            }
         }
 
         internal static void LogWarning(string msg)

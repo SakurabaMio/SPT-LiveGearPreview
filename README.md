@@ -18,20 +18,20 @@ Replaces the static `character_pmc` silhouette behind the left equipment slots o
   - Equipping, swapping, unequipping, or modding the weapon held in hands preloads missing bundles asynchronously via `ObjectsFactory.CreateItemAsync` and attaches the instantiated weapon directly.
 - **Trilingual `F12` Menu**: Supports **English** (default), **中文**, and **Русский**, plus an optional GUI Slot Layout Editor at the bottom of `F12`.
 - **Performance First**:
-  - Zero per-frame UI hierarchy scans.
-  - Suspends (`SetActive(false)`) when switching tabs inside `InventoryScreen` (`GEAR <-> HEALTH <-> OVERALL <-> TASKS`) for instant zero-reload resume.
-  - Releases `PlayerModelView`, asset bundles, `RenderTexture`, and pooled weapons immediately upon closing `InventoryScreen` so in-raid FPS and VRAM are unaffected.
+  - Zero per-frame UI hierarchy scans, and skips redundant slot layout rebuilds on tab switches.
+  - Filters out non-visual weapon refreshes (ammo counts, durability), defers weapon swaps during active in-raid hands actions, and avoids passing non-weapon held items (meds, consumables, grenades) to `PlayerModelLoader`.
+  - Keeps the hidden preview cached (`0 FPS` when closed) between `Tab` presses in both Stash and Raid (`Cache Preview During Raid`, default: on) and automatically releases raid resources at raid end via `GameWorld.Dispose`.
 
 ## Installation
 
 1. Close Escape from Tarkov.
-2. Download `LiveGearPreview-1.1.0.zip` from [Releases](https://github.com/SakurabaMio/SPT-LiveGearPreview/releases) and extract it into your SPT root folder (so `LiveGearPreview.dll` lands in `BepInEx\plugins\LiveGearPreview.dll`).
+2. Download `LiveGearPreview-1.2.0.zip` from [Releases](https://github.com/SakurabaMio/SPT-LiveGearPreview/releases) and extract it into your SPT root folder (so `LiveGearPreview.dll` lands in `BepInEx\plugins\LiveGearPreview.dll`).
 3. Launch the game and press `F12` → **Live Gear Preview** to customize layout mode, animations, wheel camera controls, visibility, rotation, scale, and offsets live.
 
 ## Configuration (`F12`)
 
 - **General**: Language (`English` / `中文` / `Русский`), Enable 3D Gear Preview, Equipment Slot Layout (`Perimeter` / `Vanilla`).
-- **Visibility**: Independent switches for Stash/Menu, In-Raid Inventory, and Scav Loot Transfer.
+- **Visibility**: Independent switches for Stash/Menu, In-Raid Inventory, Cache Preview During Raid (default on), and Scav Loot Transfer.
 - **Appearance & Controls**: Auto-hide silhouette, Play Weapon Inspect Animations (default off), Mouse Wheel Camera Control (default off), remember rotation angle, drag sensitivity, initial yaw offset.
 - **Transform**: Model scale (`1.10`) and X / Y / Z offsets (`0.20`, `-1.30`, `5.00`).
 - **Layout Editor**: Optional in-game GUI slot layout editor.

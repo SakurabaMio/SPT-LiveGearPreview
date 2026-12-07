@@ -16,16 +16,16 @@
 - **实时外观与动作同步**：
   - 头盔、护甲、胸挂、背包、面罩、眼镜、耳机、袖标及挂载武器均由 `PlayerBody.SlotView` 事件驱动实时刷新。
   - 手持武器装备、切换、卸下或改装配件时，通过 `ObjectsFactory.CreateItemAsync` 异步加载并直接挂载武器实例，修复首次装备从未持有过的武器时偶发空手卡动作的问题。
-- **高性能与低内存开销**：
-  - 无逐帧场景/UI 遍历。
-  - 在背包界面内切换 `GEAR / HEALTH / OVERALL / TASKS` 时仅挂起 `SetActive(false)`，切回瞬时复用。
-  - 关闭背包界面时立即调用 `PlayerModelView.Close()` 释放资产包、`RenderTexture` 与武器对象池实例，不影响战局帧率。
+- **高性能与低开销**：
+  - 无逐帧场景/UI 遍历，切回 GEAR 页时跳过未变化槽位的重复布局重建。
+  - 通过武器可视化签名过滤子弹/耐久等非外观刷新，并在战局手部动作期间自动避让武器预览刷新、隔离非武器手持物（医疗包/消耗品/手雷）。
+  - 在仓库和同一次战局内关闭背包时默认隐藏挂起复用缓存（关闭时 `0 FPS` 开销），在撤离/阵亡退出战局（`GameWorld.Dispose`）或关闭 `战局内缓存角色预览` 开关时自动调用 `PlayerModelView.Close()` 彻底释放资源。
 - **F12 三语菜单与内置编辑器**：默认英文，支持一键切换 **English / 中文 / Русский**，并在 F12 底部保留悬浮 GUI 槽位布局编辑器。
 
 ## 安装方法
 
 1. 关闭游戏。
-2. 从 [Releases](https://github.com/SakurabaMio/SPT-LiveGearPreview/releases) 下载 `LiveGearPreview-1.1.0.zip` 并解压到 SPT 游戏根目录（确保文件路径为 `BepInEx\plugins\LiveGearPreview.dll`）。
+2. 从 [Releases](https://github.com/SakurabaMio/SPT-LiveGearPreview/releases) 下载 `LiveGearPreview-1.2.0.zip` 并解压到 SPT 游戏根目录（确保文件路径为 `BepInEx\plugins\LiveGearPreview.dll`）。
 3. 启动游戏后按 `F12` 打开 **Live Gear Preview**，支持随时切换语言、布局模式、动画与滚轮开关以及微调位置缩放。
 
 ## 从源码构建
