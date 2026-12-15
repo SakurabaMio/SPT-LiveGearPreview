@@ -20,6 +20,7 @@ namespace LiveGearPreview
         internal float Width;
         internal float Height;
         internal bool Visible = true;
+        internal bool Rotated;
 
         internal SlotRectData Clone()
         {
@@ -30,7 +31,8 @@ namespace LiveGearPreview
                 Y = Y,
                 Width = Width,
                 Height = Height,
-                Visible = Visible
+                Visible = Visible,
+                Rotated = Rotated
             };
         }
     }
@@ -67,9 +69,33 @@ namespace LiveGearPreview
             internal bool HadLayoutElement;
             internal bool OrigIgnoreLayout;
             internal bool OrigPreserveAspect;
+            internal bool BackCaptured;
+            internal Vector2 BackAnchorMin;
+            internal Vector2 BackAnchorMax;
+            internal Vector2 BackPivot;
+            internal Vector2 BackAnchoredPosition;
+            internal Vector2 BackSizeDelta;
+            internal Quaternion BackLocalRotation;
+            internal Vector3 BackLocalScale;
             internal Vector2 VanillaCenter;
             internal Vector2 VanillaSize;
         }
+
+        private sealed class BackImageSnapshot
+        {
+            internal bool PreserveAspect;
+            internal Vector2 AnchorMin;
+            internal Vector2 AnchorMax;
+            internal Vector2 Pivot;
+            internal Vector2 AnchoredPosition;
+            internal Vector2 SizeDelta;
+            internal Quaternion LocalRotation;
+            internal Vector3 LocalScale;
+        }
+
+        private static readonly HashSet<int> RotatedSlotIds = new HashSet<int>();
+        private static readonly Dictionary<int, BackImageSnapshot> BackSnapshots =
+            new Dictionary<int, BackImageSnapshot>(16);
 
         private readonly Dictionary<EquipmentSlot, OriginalSlotState> _originals =
             new Dictionary<EquipmentSlot, OriginalSlotState>(12);
@@ -86,7 +112,38 @@ namespace LiveGearPreview
         private bool _isCustomApplied;
         private bool _layoutDirty = true;
         private string _appliedLayoutMode;
+        private string _lastConfigLayoutMode;
+        private string _lastConfigFacing;
         private Vector2 _tabRefSize;
+
+        internal static bool IsSlotViewRotated(SlotView view)
+        {
+            return view != null && RotatedSlotIds.Contains(view.GetInstanceID());
+        }
+
+        internal static Quaternion GetVerticalRotationQuaternion()
+        {
+            string facing = Plugin.VerticalWeaponFacing != null ? Plugin.VerticalWeaponFacing.Value : Plugin.FacingMuzzleUp;
+            bool muzzleDown = string.Equals(facing, Plugin.FacingMuzzleDown, StringComparison.OrdinalIgnoreCase);
+            return Quaternion.Euler(0f, 0f, muzzleDown ? 90f : -90f);
+        }
+        internal static bool IsWeaponSlot(EquipmentSlot slot)
+        {
+            return slot == EquipmentSlot.FirstPrimaryWeapon ||
+                   slot == EquipmentSlot.SecondPrimaryWeapon ||
+                   slot == EquipmentSlot.Holster ||
+                   slot == EquipmentSlot.Scabbard;
+        }
+
+        private static void SetSlotViewRotated(SlotView view, bool rotated)
+        {
+            if (view == null) return;
+            int id = view.GetInstanceID();
+            if (rotated)
+                RotatedSlotIds.Add(id);
+            else
+                RotatedSlotIds.Remove(id);
+        }
 
         internal bool HasCaptured { get { return _captured; } }
         internal bool IsCustomApplied { get { return _isCustomApplied; } }
@@ -104,6 +161,7 @@ namespace LiveGearPreview
                 _isCustomApplied = false;
                 _layoutDirty = true;
                 _appliedLayoutMode = null;
+                _lastConfigLayoutMode = null;
             }
 
             CaptureOriginalIfNeeded();
@@ -166,6 +224,31 @@ namespace LiveGearPreview
                     VanillaCenter = new Vector2(Mathf.Round(center.x), Mathf.Round(center.y)),
                     VanillaSize = new Vector2(Mathf.Round(size.x), Mathf.Round(size.y))
                 };
+
+                if (view.SlotBackImage != null)
+                {
+                    RectTransform backRect = view.SlotBackImage.rectTransform;
+                    orig.BackCaptured = true;
+                    orig.BackAnchorMin = backRect.anchorMin;
+                    orig.BackAnchorMax = backRect.anchorMax;
+                    orig.BackPivot = backRect.pivot;
+                    orig.BackAnchoredPosition = backRect.anchoredPosition;
+                    orig.BackSizeDelta = backRect.sizeDelta;
+                    orig.BackLocalRotation = backRect.localRotation;
+                    orig.BackLocalScale = backRect.localScale;
+
+                    BackSnapshots[view.GetInstanceID()] = new BackImageSnapshot
+                    {
+                        PreserveAspect = view.SlotBackImage.preserveAspect,
+                        AnchorMin = backRect.anchorMin,
+                        AnchorMax = backRect.anchorMax,
+                        Pivot = backRect.pivot,
+                        AnchoredPosition = backRect.anchoredPosition,
+                        SizeDelta = backRect.sizeDelta,
+                        LocalRotation = backRect.localRotation,
+                        LocalScale = backRect.localScale
+                    };
+                }
 
                 _originals[slot] = orig;
 
@@ -250,9 +333,101 @@ namespace LiveGearPreview
             if (orig.View.gameObject.activeSelf != data.Visible)
                 orig.View.gameObject.SetActive(data.Visible);
 
+            bool rotated = data.Visible && data.Rotated;
+            SetSlotViewRotated(orig.View, rotated);
+
             LayoutRebuilder.ForceRebuildLayoutImmediate(rect);
+            ApplyBackImageRotation(orig.View, rotated);
+            ApplyItemViewRotation(orig.View, rotated);
+
             if (orig.View._slotPlace != null)
                 orig.View.ScaleItem(orig.View._slotPlace.rect.size);
+        }
+
+        internal static void ApplyItemViewRotation(SlotView view, bool rotated)
+        {
+            if (view == null) return;
+            ItemView itemView = ReflectionCache.GetSlotViewItemView(view);
+            if (itemView == null) return;
+
+            ItemRotation target = rotated ? ItemRotation.Vertical : ItemRotation.Horizontal;
+            if (itemView.ItemRotation != target)
+                itemView.ItemRotation = target;
+
+            if (itemView.MainImage != null)
+            {
+                itemView.MainImage.transform.localRotation = rotated
+                    ? GetVerticalRotationQuaternion()
+                    : Quaternion.identity;
+            }
+        }
+
+        internal static void ApplyBackImageRotation(SlotView view, bool rotated)
+        {
+            if (view == null || view.SlotBackImage == null)
+                return;
+
+            RectTransform imgRect = view.SlotBackImage.rectTransform;
+            if (!rotated)
+            {
+                BackImageSnapshot snap;
+                if (BackSnapshots.TryGetValue(view.GetInstanceID(), out snap))
+                {
+                    imgRect.anchorMin = snap.AnchorMin;
+                    imgRect.anchorMax = snap.AnchorMax;
+                    imgRect.pivot = snap.Pivot;
+                    imgRect.anchoredPosition = snap.AnchoredPosition;
+                    imgRect.sizeDelta = snap.SizeDelta;
+                    imgRect.localRotation = snap.LocalRotation;
+                    imgRect.localScale = snap.LocalScale;
+                    view.SlotBackImage.preserveAspect = snap.PreserveAspect;
+                }
+                else
+                {
+                    imgRect.localRotation = Quaternion.identity;
+                    imgRect.localScale = Vector3.one;
+                }
+                return;
+            }
+
+            view.SlotBackImage.preserveAspect = true;
+            imgRect.anchorMin = new Vector2(0.5f, 0.5f);
+            imgRect.anchorMax = new Vector2(0.5f, 0.5f);
+            imgRect.pivot = new Vector2(0.5f, 0.5f);
+
+            if (view.SlotBackImage.sprite != null)
+                imgRect.sizeDelta = view.SlotBackImage.sprite.rect.size;
+
+            Vector3 localCenter = Vector3.zero;
+            Vector2 avail = Vector2.zero;
+            if (view._slotPlace != null)
+            {
+                avail = view._slotPlace.rect.size;
+                if (imgRect.parent != null && imgRect.parent != view._slotPlace)
+                {
+                    Vector3 worldCenter = view._slotPlace.TransformPoint(view._slotPlace.rect.center);
+                    localCenter = imgRect.parent.InverseTransformPoint(worldCenter);
+                }
+            }
+
+            if (avail.x < 10f || avail.y < 10f)
+            {
+                RectTransform slotRect = view.GetComponent<RectTransform>();
+                if (slotRect != null)
+                {
+                    avail = slotRect.rect.size;
+                    avail.y = Mathf.Max(20f, avail.y - 24f);
+                }
+            }
+
+            float natW = Mathf.Max(1f, imgRect.sizeDelta.x);
+            float natH = Mathf.Max(1f, imgRect.sizeDelta.y);
+            float scale = Mathf.Min((avail.y * 0.88f) / natW, (avail.x * 0.88f) / natH);
+            scale = Mathf.Clamp(scale, 0.05f, 1.2f);
+
+            imgRect.localPosition = new Vector3(localCenter.x, localCenter.y, imgRect.localPosition.z);
+            imgRect.localRotation = GetVerticalRotationQuaternion();
+            imgRect.localScale = new Vector3(scale, scale, 1f);
         }
 
         internal void RestoreVanilla(bool resetWorkingData)
@@ -290,6 +465,10 @@ namespace LiveGearPreview
                 if (orig.View.SlotBackImage != null)
                     orig.View.SlotBackImage.preserveAspect = orig.OrigPreserveAspect;
 
+                SetSlotViewRotated(orig.View, false);
+                ApplyBackImageRotation(orig.View, false);
+                ApplyItemViewRotation(orig.View, false);
+
                 if (!orig.View.gameObject.activeSelf)
                     orig.View.gameObject.SetActive(true);
 
@@ -302,7 +481,8 @@ namespace LiveGearPreview
                         Y = orig.VanillaCenter.y,
                         Width = orig.VanillaSize.x,
                         Height = orig.VanillaSize.y,
-                        Visible = true
+                        Visible = true,
+                        Rotated = false
                     };
                 }
             }
@@ -327,27 +507,65 @@ namespace LiveGearPreview
             CaptureOriginalIfNeeded();
             if (!_captured) return;
 
-            string desiredMode = Plugin.LayoutMode != null ? Plugin.LayoutMode.Value : Plugin.LayoutPerimeter;
+            string desiredMode = Plugin.LayoutMode != null ? Plugin.LayoutMode.Value : Plugin.LayoutPerimeterHorizontal;
+            string desiredFacing = Plugin.VerticalWeaponFacing != null ? Plugin.VerticalWeaponFacing.Value : Plugin.FacingMuzzleUp;
             bool wantVanilla = string.Equals(desiredMode, Plugin.LayoutVanilla, StringComparison.OrdinalIgnoreCase);
+            bool wantVertical = string.Equals(desiredMode, Plugin.LayoutPerimeterVertical, StringComparison.OrdinalIgnoreCase);
+            string canonicalPerimeterMode = wantVertical ? Plugin.LayoutPerimeterVertical : Plugin.LayoutPerimeterHorizontal;
+
+            bool configModeChanged = !string.Equals(_lastConfigLayoutMode, desiredMode, StringComparison.OrdinalIgnoreCase);
+            bool configFacingChanged = !string.Equals(_lastConfigFacing, desiredFacing, StringComparison.OrdinalIgnoreCase);
 
             if (wantVanilla)
             {
                 if (_isCustomApplied || !string.Equals(_appliedLayoutMode, Plugin.LayoutVanilla, StringComparison.Ordinal))
                     RestoreVanilla(false);
                 _appliedLayoutMode = Plugin.LayoutVanilla;
+                _lastConfigLayoutMode = desiredMode;
+                _lastConfigFacing = desiredFacing;
                 return;
             }
 
-            if (!string.Equals(_appliedLayoutMode, Plugin.LayoutPerimeter, StringComparison.Ordinal))
+            if (string.Equals(_appliedLayoutMode, Plugin.LayoutVanilla, StringComparison.Ordinal) ||
+                string.IsNullOrEmpty(_appliedLayoutMode) ||
+                configModeChanged)
             {
-                LoadPerimeterPreset();
+                LoadPerimeterPreset(wantVertical);
+            }
+            else if (configFacingChanged)
+            {
+                RefreshRotatedVisuals();
             }
             else if (_layoutDirty || !_isCustomApplied || NeedsPerimeterRelayout())
             {
                 ApplyWorkingLayout();
             }
 
-            _appliedLayoutMode = Plugin.LayoutPerimeter;
+            _appliedLayoutMode = canonicalPerimeterMode;
+            _lastConfigLayoutMode = desiredMode;
+            _lastConfigFacing = desiredFacing;
+        }
+
+        private void RefreshRotatedVisuals()
+        {
+            if (!_captured) return;
+
+            for (int i = 0; i < OrderedSlots.Length; i++)
+            {
+                EquipmentSlot slot = OrderedSlots[i];
+                OriginalSlotState orig;
+                SlotRectData data;
+                if (!_originals.TryGetValue(slot, out orig) || !_working.TryGetValue(slot, out data))
+                    continue;
+                if (orig.View == null)
+                    continue;
+
+                bool rotated = data.Visible && data.Rotated;
+                ApplyBackImageRotation(orig.View, rotated);
+                ApplyItemViewRotation(orig.View, rotated);
+                if (rotated && orig.View._slotPlace != null)
+                    orig.View.ScaleItem(orig.View._slotPlace.rect.size);
+            }
         }
 
         private bool NeedsPerimeterRelayout()
@@ -370,6 +588,13 @@ namespace LiveGearPreview
 
         internal void LoadPerimeterPreset()
         {
+            string desiredMode = Plugin.LayoutMode != null ? Plugin.LayoutMode.Value : Plugin.LayoutPerimeterHorizontal;
+            bool wantVertical = string.Equals(desiredMode, Plugin.LayoutPerimeterVertical, StringComparison.OrdinalIgnoreCase);
+            LoadPerimeterPreset(wantVertical);
+        }
+
+        internal void LoadPerimeterPreset(bool verticalWeapons)
+        {
             CaptureOriginalIfNeeded();
             if (!_captured) return;
 
@@ -380,25 +605,42 @@ namespace LiveGearPreview
             if (Mathf.Abs(sx - 1f) < 0.02f) sx = 1f;
             if (Mathf.Abs(sy - 1f) < 0.02f) sy = 1f;
 
-            SetWorkingScaled(EquipmentSlot.Headwear, 240f, 280f, 100f, 100f, sx, sy);
-            SetWorkingScaled(EquipmentSlot.Earpiece, 240f, 150f, 100f, 100f, sx, sy);
-            SetWorkingScaled(EquipmentSlot.FaceCover, -240f, 280f, 100f, 100f, sx, sy);
-            SetWorkingScaled(EquipmentSlot.Eyewear, -240f, 150f, 100f, 100f, sx, sy);
-            SetWorkingScaled(EquipmentSlot.ArmBand, -240f, 47f, 100f, 45f, sx, sy);
-            SetWorkingScaled(EquipmentSlot.ArmorVest, 240f, 7f, 100f, 125f, sx, sy);
-            SetWorkingScaled(EquipmentSlot.Dogtag, -240f, -28f, 100f, 45f, sx, sy);
-            SetWorkingScaled(EquipmentSlot.FirstPrimaryWeapon, -145f, -345f, 285f, 100f, sx, sy);
-            SetWorkingScaled(EquipmentSlot.SecondPrimaryWeapon, 150f, -345f, 285f, 100f, sx, sy);
-            SetWorkingScaled(EquipmentSlot.Holster, -240f, -215f, 100f, 100f, sx, sy);
-            SetWorkingScaled(EquipmentSlot.Scabbard, 240f, -215f, 100f, 100f, sx, sy);
+            if (verticalWeapons)
+            {
+                SetWorkingScaled(EquipmentSlot.Headwear, 240f, 280f, 100f, 100f, sx, sy, false);
+                SetWorkingScaled(EquipmentSlot.Earpiece, 240f, 150f, 100f, 100f, sx, sy, false);
+                SetWorkingScaled(EquipmentSlot.FaceCover, -240f, 280f, 100f, 100f, sx, sy, false);
+                SetWorkingScaled(EquipmentSlot.Eyewear, -240f, 150f, 100f, 100f, sx, sy, false);
+                SetWorkingScaled(EquipmentSlot.ArmBand, -240f, 47f, 100f, 45f, sx, sy, false);
+                SetWorkingScaled(EquipmentSlot.ArmorVest, 240f, 8f, 100f, 125f, sx, sy, false);
+                SetWorkingScaled(EquipmentSlot.Dogtag, -240f, -28f, 100f, 45f, sx, sy, false);
+                SetWorkingScaled(EquipmentSlot.FirstPrimaryWeapon, -240f, -235f, 100f, 300f, sx, sy, true);
+                SetWorkingScaled(EquipmentSlot.SecondPrimaryWeapon, 240f, -235f, 100f, 300f, sx, sy, true);
+                SetWorkingScaled(EquipmentSlot.Holster, -130f, -336f, 100f, 100f, sx, sy, false);
+                SetWorkingScaled(EquipmentSlot.Scabbard, 130f, -334f, 100f, 100f, sx, sy, false);
+            }
+            else
+            {
+                SetWorkingScaled(EquipmentSlot.Headwear, 240f, 280f, 100f, 100f, sx, sy, false);
+                SetWorkingScaled(EquipmentSlot.Earpiece, 240f, 150f, 100f, 100f, sx, sy, false);
+                SetWorkingScaled(EquipmentSlot.FaceCover, -240f, 280f, 100f, 100f, sx, sy, false);
+                SetWorkingScaled(EquipmentSlot.Eyewear, -240f, 150f, 100f, 100f, sx, sy, false);
+                SetWorkingScaled(EquipmentSlot.ArmBand, -240f, 47f, 100f, 45f, sx, sy, false);
+                SetWorkingScaled(EquipmentSlot.ArmorVest, 240f, 7f, 100f, 125f, sx, sy, false);
+                SetWorkingScaled(EquipmentSlot.Dogtag, -240f, -28f, 100f, 45f, sx, sy, false);
+                SetWorkingScaled(EquipmentSlot.FirstPrimaryWeapon, -145f, -345f, 285f, 100f, sx, sy, false);
+                SetWorkingScaled(EquipmentSlot.SecondPrimaryWeapon, 150f, -345f, 285f, 100f, sx, sy, false);
+                SetWorkingScaled(EquipmentSlot.Holster, -240f, -215f, 100f, 100f, sx, sy, false);
+                SetWorkingScaled(EquipmentSlot.Scabbard, 240f, -215f, 100f, 100f, sx, sy, false);
+            }
 
             ApplyWorkingLayout();
-            _appliedLayoutMode = Plugin.LayoutPerimeter;
+            _appliedLayoutMode = verticalWeapons ? Plugin.LayoutPerimeterVertical : Plugin.LayoutPerimeterHorizontal;
         }
 
-        private void SetWorkingScaled(EquipmentSlot slot, float x, float y, float w, float h, float sx, float sy)
+        private void SetWorkingScaled(EquipmentSlot slot, float x, float y, float w, float h, float sx, float sy, bool rotated)
         {
-            SetWorking(slot, x * sx, y * sy, w * sx, h * sy, true);
+            SetWorking(slot, x * sx, y * sy, w * sx, h * sy, true, rotated);
         }
 
         internal void ResetSingleSlotToVanilla(EquipmentSlot slot)
@@ -414,13 +656,14 @@ namespace LiveGearPreview
                 Y = orig.VanillaCenter.y,
                 Width = orig.VanillaSize.x,
                 Height = orig.VanillaSize.y,
-                Visible = true
+                Visible = true,
+                Rotated = false
             };
             ApplySlot(slot);
             _isCustomApplied = true;
         }
 
-        private void SetWorking(EquipmentSlot slot, float x, float y, float w, float h, bool visible)
+        private void SetWorking(EquipmentSlot slot, float x, float y, float w, float h, bool visible, bool rotated)
         {
             _working[slot] = new SlotRectData
             {
@@ -429,7 +672,8 @@ namespace LiveGearPreview
                 Y = Mathf.Round(y),
                 Width = Mathf.Round(w),
                 Height = Mathf.Round(h),
-                Visible = visible
+                Visible = visible,
+                Rotated = rotated
             };
         }
 
@@ -456,13 +700,14 @@ namespace LiveGearPreview
 
                 if (written > 0) sb.AppendLine(",");
                 sb.AppendFormat(inv,
-                    "    \"{0}\": {{ \"x\": {1:F1}, \"y\": {2:F1}, \"w\": {3:F1}, \"h\": {4:F1}, \"visible\": {5} }}",
+                    "    \"{0}\": {{ \"x\": {1:F1}, \"y\": {2:F1}, \"w\": {3:F1}, \"h\": {4:F1}, \"visible\": {5}, \"rotated\": {6} }}",
                     slot.ToString(),
                     data.X,
                     data.Y,
                     data.Width,
                     data.Height,
-                    data.Visible ? "true" : "false");
+                    data.Visible ? "true" : "false",
+                    data.Rotated ? "true" : "false");
                 written++;
             }
 
@@ -495,7 +740,7 @@ namespace LiveGearPreview
 
             MatchCollection slotMatches = Regex.Matches(
                 json,
-                "\"([A-Za-z0-9]+)\"\\s*:\\s*\\{\\s*\"x\"\\s*:\\s*([-0-9.]+)\\s*,\\s*\"y\"\\s*:\\s*([-0-9.]+)\\s*,\\s*\"w\"\\s*:\\s*([-0-9.]+)\\s*,\\s*\"h\"\\s*:\\s*([-0-9.]+)\\s*,\\s*\"visible\"\\s*:\\s*(true|false)\\s*\\}");
+                "\"([A-Za-z0-9]+)\"\\s*:\\s*\\{\\s*\"x\"\\s*:\\s*([-0-9.]+)\\s*,\\s*\"y\"\\s*:\\s*([-0-9.]+)\\s*,\\s*\"w\"\\s*:\\s*([-0-9.]+)\\s*,\\s*\"h\"\\s*:\\s*([-0-9.]+)\\s*,\\s*\"visible\"\\s*:\\s*(true|false)(?:\\s*,\\s*\"rotated\"\\s*:\\s*(true|false))?\\s*\\}");
 
             if (slotMatches.Count == 0)
                 return false;
@@ -513,8 +758,9 @@ namespace LiveGearPreview
                 if (!float.TryParse(m.Groups[4].Value, NumberStyles.Float, inv, out w)) continue;
                 if (!float.TryParse(m.Groups[5].Value, NumberStyles.Float, inv, out h)) continue;
                 bool visible = string.Equals(m.Groups[6].Value, "true", StringComparison.OrdinalIgnoreCase);
+                bool rotated = m.Groups[7].Success && string.Equals(m.Groups[7].Value, "true", StringComparison.OrdinalIgnoreCase);
 
-                SetWorking(slot, x, y, w, h, visible);
+                SetWorking(slot, x, y, w, h, visible, rotated);
             }
 
             ApplyWorkingLayout();

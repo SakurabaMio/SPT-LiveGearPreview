@@ -3,8 +3,10 @@ using System.Reflection;
 using EFT;
 using EFT.InventoryLogic;
 using EFT.UI;
+using EFT.UI.DragAndDrop;
 using EFT.UI.Insurance;
 using HarmonyLib;
+using UnityEngine;
 
 namespace LiveGearPreview
 {
@@ -50,6 +52,31 @@ namespace LiveGearPreview
                 harmony,
                 AccessTools.DeclaredMethod(typeof(GameWorld), "Dispose"),
                 prefix: "OnGameWorldDispose");
+
+            PatchRequired(
+                harmony,
+                AccessTools.DeclaredMethod(typeof(SlotView), "SetupItemView", new[] { typeof(Item) }),
+                postfix: "OnSlotViewSetupItemView");
+
+            PatchRequired(
+                harmony,
+                AccessTools.DeclaredMethod(typeof(SlotView), "ScaleItem", new[] { typeof(Vector2) }),
+                prefix: "OnSlotViewScaleItem");
+
+            PatchRequired(
+                harmony,
+                AccessTools.DeclaredMethod(typeof(SlotView), "SetSlotBackImage", new[] { typeof(Sprite) }),
+                postfix: "OnSlotViewSetSlotBackImage");
+
+            PatchRequired(
+                harmony,
+                AccessTools.DeclaredMethod(typeof(GridItemView), "OnRefreshItem", new[] { typeof(RefreshItemEventArgs) }),
+                postfix: "OnGridItemViewRefreshItem");
+
+            PatchRequired(
+                harmony,
+                AccessTools.DeclaredMethod(typeof(ItemView), "set_ItemRotation", new[] { typeof(ItemRotation) }),
+                postfix: "OnItemViewSetRotation");
         }
 
         private static void PatchRequired(Harmony harmony, MethodInfo target, string prefix = null, string postfix = null)
@@ -162,6 +189,93 @@ namespace LiveGearPreview
             catch (Exception ex)
             {
                 Plugin.LogError("OnGameWorldDispose failed: " + ex);
+            }
+        }
+
+        private static void OnSlotViewSetupItemView(SlotView __instance)
+        {
+            try
+            {
+                if (__instance != null && SlotLayoutManager.IsSlotViewRotated(__instance))
+                {
+                    SlotLayoutManager.ApplyItemViewRotation(__instance, true);
+                }
+            }
+            catch (Exception ex)
+            {
+                Plugin.LogError("OnSlotViewSetupItemView failed: " + ex);
+            }
+        }
+
+        private static void OnSlotViewScaleItem(SlotView __instance, ref Vector2 size)
+        {
+            try
+            {
+                if (__instance != null && SlotLayoutManager.IsSlotViewRotated(__instance))
+                {
+                    size = new Vector2(size.y, size.x);
+                    SlotLayoutManager.ApplyItemViewRotation(__instance, true);
+                }
+            }
+            catch (Exception ex)
+            {
+                Plugin.LogError("OnSlotViewScaleItem failed: " + ex);
+            }
+        }
+
+        private static void OnSlotViewSetSlotBackImage(SlotView __instance)
+        {
+            try
+            {
+                if (__instance != null && SlotLayoutManager.IsSlotViewRotated(__instance))
+                {
+                    SlotLayoutManager.ApplyBackImageRotation(__instance, true);
+                }
+            }
+            catch (Exception ex)
+            {
+                Plugin.LogError("OnSlotViewSetSlotBackImage failed: " + ex);
+            }
+        }
+
+        private static void OnGridItemViewRefreshItem(GridItemView __instance)
+        {
+            try
+            {
+                if (__instance == null) return;
+                SlotView slotView = __instance.Container as SlotView;
+                if (slotView != null && SlotLayoutManager.IsSlotViewRotated(slotView))
+                {
+                    if (__instance.ItemRotation != ItemRotation.Vertical)
+                        __instance.ItemRotation = ItemRotation.Vertical;
+                    else if (__instance.MainImage != null)
+                        __instance.MainImage.transform.localRotation = SlotLayoutManager.GetVerticalRotationQuaternion();
+                }
+            }
+            catch (Exception ex)
+            {
+                Plugin.LogError("OnGridItemViewRefreshItem failed: " + ex);
+            }
+        }
+
+        private static void OnItemViewSetRotation(ItemView __instance)
+        {
+            try
+            {
+                if (__instance == null || __instance.MainImage == null)
+                    return;
+
+                SlotView slotView = __instance.Container as SlotView;
+                if (slotView != null &&
+                    SlotLayoutManager.IsSlotViewRotated(slotView) &&
+                    __instance.ItemRotation == ItemRotation.Vertical)
+                {
+                    __instance.MainImage.transform.localRotation = SlotLayoutManager.GetVerticalRotationQuaternion();
+                }
+            }
+            catch (Exception ex)
+            {
+                Plugin.LogError("OnItemViewSetRotation failed: " + ex);
             }
         }
     }

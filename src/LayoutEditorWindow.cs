@@ -209,13 +209,19 @@ namespace LiveGearPreview
 
             GUILayout.Space(4f);
             GUILayout.BeginHorizontal();
-            if (GUILayout.Button("Perimeter Preset", GUILayout.Height(26f)))
+            if (GUILayout.Button("Horizontal", GUILayout.Height(26f)))
             {
-                manager.LoadPerimeterPreset();
+                manager.LoadPerimeterPreset(false);
                 SyncTextBuffers(manager.GetWorkingSlot(_selectedSlot));
-                SetStatus("Loaded v1.1.0 Perimeter preset.");
+                SetStatus("Loaded Horizontal Perimeter preset.");
             }
-            if (GUILayout.Button("Reset Vanilla", GUILayout.Height(26f)))
+            if (GUILayout.Button("Vertical", GUILayout.Height(26f)))
+            {
+                manager.LoadPerimeterPreset(true);
+                SyncTextBuffers(manager.GetWorkingSlot(_selectedSlot));
+                SetStatus("Loaded Vertical Perimeter preset.");
+            }
+            if (GUILayout.Button("Vanilla", GUILayout.Height(26f), GUILayout.Width(80f)))
             {
                 manager.RestoreVanilla(true);
                 SyncTextBuffers(manager.GetWorkingSlot(_selectedSlot));
@@ -301,14 +307,31 @@ namespace LiveGearPreview
 
                 GUILayout.Space(8f);
                 GUILayout.BeginHorizontal();
-                GUILayout.Label("2. Slot: " + _selectedSlot.ToString(), GUILayout.Width(210f));
-                bool newVisible = GUILayout.Toggle(current.Visible, " Visible", GUILayout.Width(80f));
+                GUILayout.Label("2. Slot: " + _selectedSlot.ToString(), GUILayout.Width(135f));
+                bool newVisible = GUILayout.Toggle(current.Visible, " Visible", GUILayout.Width(72f));
                 if (newVisible != current.Visible)
                 {
                     current.Visible = newVisible;
                     manager.ApplySlot(_selectedSlot);
                 }
-                if (GUILayout.Button("Reset", GUILayout.Width(65f)))
+                if (SlotLayoutManager.IsWeaponSlot(_selectedSlot))
+                {
+                    bool newRotated = GUILayout.Toggle(current.Rotated, " Rotate 90°", GUILayout.Width(95f));
+                    if (newRotated != current.Rotated)
+                    {
+                        current.Rotated = newRotated;
+                        float tmp = current.Width;
+                        current.Width = current.Height;
+                        current.Height = tmp;
+                        SyncTextBuffers(current);
+                        manager.ApplySlot(_selectedSlot);
+                    }
+                }
+                else
+                {
+                    GUILayout.FlexibleSpace();
+                }
+                if (GUILayout.Button("Reset", GUILayout.Width(60f)))
                 {
                     manager.ResetSingleSlotToVanilla(_selectedSlot);
                     SyncTextBuffers(manager.GetWorkingSlot(_selectedSlot));

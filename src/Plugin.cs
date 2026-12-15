@@ -8,25 +8,30 @@ using EFT.UI;
 using HarmonyLib;
 using UnityEngine;
 
-[assembly: System.Reflection.AssemblyVersion("1.2.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.2.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.3.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.3.0.0")]
 [assembly: System.Reflection.AssemblyTitle("Live Gear Preview")]
 [assembly: System.Reflection.AssemblyCompany("SakurabaMio")]
 
 namespace LiveGearPreview
 {
-    [BepInPlugin(Id, "Live Gear Preview", "1.2.0")]
+    [BepInPlugin(Id, "Live Gear Preview", "1.3.0")]
     [BepInProcess("EscapeFromTarkov.exe")]
     public sealed class Plugin : BaseUnityPlugin
     {
         internal const string Id = "com.mio.spt.livegearpreview";
 
-        internal const string LayoutPerimeter = "Perimeter";
+        internal const string LayoutPerimeterHorizontal = "Perimeter (Horizontal)";
+        internal const string LayoutPerimeterVertical = "Perimeter (Vertical)";
         internal const string LayoutVanilla = "Vanilla";
+
+        internal const string FacingMuzzleUp = "Muzzle Up";
+        internal const string FacingMuzzleDown = "Muzzle Down";
 
         internal static ConfigEntry<string> Language;
         internal static ConfigEntry<bool> Enabled;
         internal static ConfigEntry<string> LayoutMode;
+        internal static ConfigEntry<string> VerticalWeaponFacing;
         internal static ConfigEntry<bool> ShowInMenu;
         internal static ConfigEntry<bool> ShowInRaid;
         internal static ConfigEntry<bool> CacheInRaid;
@@ -122,15 +127,28 @@ namespace LiveGearPreview
             LayoutMode = BindSetting(
                 "General",
                 "LayoutMode",
-                LayoutPerimeter,
-                "Choose between the Perimeter layout (slots arranged around the character) and Vanilla layout.",
-                new AcceptableValueList<string>(LayoutPerimeter, LayoutVanilla),
+                LayoutPerimeterHorizontal,
+                "Choose between Perimeter (Horizontal), Perimeter (Vertical), and Vanilla slot layouts.",
+                new AcceptableValueList<string>(LayoutPerimeterHorizontal, LayoutPerimeterVertical, LayoutVanilla),
                 90,
                 "常规", "General", "Основные",
                 "装备槽位布局", "Equipment Slot Layout", "Макет слотов экипировки",
-                "Perimeter = 环绕全景布局（默认，四周排布槽位以突出角色模型）；Vanilla = 塔科夫原版槽位布局。",
-                "Perimeter = surround slots around the 3D character (default); Vanilla = classic EFT slot layout.",
-                "Perimeter = слоты по краям с акцентом на модель (по умолчанию); Vanilla = стандартный макет EFT.");
+                "Perimeter (Horizontal) = 横向环绕布局（默认）；Perimeter (Vertical) = 主武器竖向环绕布局；Vanilla = 塔科夫原版布局。",
+                "Perimeter (Horizontal) = surround layout with horizontal weapons (default); Perimeter (Vertical) = vertical weapons on sides; Vanilla = classic EFT layout.",
+                "Perimeter (Horizontal) = слоты по краям, оружие горизонтально (по умолчанию); Perimeter (Vertical) = оружие вертикально по бокам; Vanilla = стандартный макет EFT.");
+
+            VerticalWeaponFacing = BindSetting(
+                "General",
+                "VerticalWeaponFacing",
+                FacingMuzzleUp,
+                "Weapon muzzle direction when weapon slots are rotated vertically.",
+                new AcceptableValueList<string>(FacingMuzzleUp, FacingMuzzleDown),
+                88,
+                "常规", "General", "Основные",
+                "竖向武器枪口朝向", "Vertical Weapon Orientation", "Ориентация верт. оружия",
+                "在竖向武器槽位中调整枪口方向：Muzzle Up = 枪口朝上（默认）；Muzzle Down = 枪口朝下。",
+                "Choose weapon muzzle orientation for vertical weapon slots: Muzzle Up (default) or Muzzle Down.",
+                "Направление ствола в вертикальных слотах оружия: Muzzle Up = вверх (по умолчанию) или Muzzle Down = вниз.");
 
             ShowInMenu = BindSetting(
                 "Visibility",

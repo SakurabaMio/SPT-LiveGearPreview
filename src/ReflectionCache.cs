@@ -21,6 +21,7 @@ namespace LiveGearPreview
         internal static FieldInfo EquipmentTabEquipmentField;
         internal static FieldInfo EquipmentTabInventoryControllerField;
         internal static FieldInfo EquipmentTabSlotViewsField;
+        internal static FieldInfo SlotViewItemViewField;
         internal static FieldInfo PlayerModelViewLoaderField;
         internal static FieldInfo PlayerBodyItemInHandsField;
         internal static FieldInfo MenuPlayerPoserWeaponAnimatorField;
@@ -38,6 +39,7 @@ namespace LiveGearPreview
             EquipmentTabEquipmentField = AccessTools.Field(typeof(EquipmentTab), "_equipment");
             EquipmentTabInventoryControllerField = AccessTools.Field(typeof(EquipmentTab), "_inventoryController");
             EquipmentTabSlotViewsField = AccessTools.Field(typeof(EquipmentTab), "_slotViews");
+            SlotViewItemViewField = AccessTools.Field(typeof(SlotView), "ItemView");
             PlayerModelViewLoaderField = AccessTools.Field(typeof(PlayerModelView), "_playerModelLoader");
             PlayerBodyItemInHandsField = AccessTools.Field(typeof(PlayerBody), "_itemInHands");
             MenuPlayerPoserWeaponAnimatorField = AccessTools.Field(typeof(MenuPlayerPoser), "_weaponAnimator");
@@ -53,6 +55,7 @@ namespace LiveGearPreview
                 EquipmentTabEquipmentField == null ||
                 EquipmentTabInventoryControllerField == null ||
                 EquipmentTabSlotViewsField == null ||
+                SlotViewItemViewField == null ||
                 PlayerModelViewLoaderField == null ||
                 PlayerBodyItemInHandsField == null ||
                 MenuPlayerPoserWeaponAnimatorField == null ||
@@ -103,6 +106,12 @@ namespace LiveGearPreview
         {
             if (tab == null || EquipmentTabSlotViewsField == null) return null;
             return EquipmentTabSlotViewsField.GetValue(tab) as Dictionary<EquipmentSlot, SlotView>;
+        }
+
+        internal static ItemView GetSlotViewItemView(SlotView view)
+        {
+            if (view == null || SlotViewItemViewField == null) return null;
+            return SlotViewItemViewField.GetValue(view) as ItemView;
         }
 
         internal static PlayerModelLoader GetPlayerModelLoader(PlayerModelView view)

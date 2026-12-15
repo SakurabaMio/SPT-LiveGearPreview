@@ -6,7 +6,10 @@ Replaces the static `character_pmc` silhouette behind the left equipment slots o
 
 ## Features
 
-- **Perimeter Slot Layout (New Default) + Vanilla Toggle**: Arranges equipment slots around the character (`Headwear`, `Earpiece`, `ArmorVest`, `FaceCover`, `Eyewear`, `ArmBand`, `Dogtag`, `Holster`, `Scabbard`, and primary weapons) with proportional scaling across resolutions, spotlighting the centered 3D character (`Scale 1.10`, `X 0.20`, `Y -1.30`, `Z 5.00`). Switch anytime between **Perimeter** and **Vanilla** in `F12`.
+- **Three Equipment Slot Layouts (`Perimeter (Horizontal)` / `Perimeter (Vertical)` / `Vanilla`)**:
+  - **`Perimeter (Horizontal)` (Default)**: Arranges equipment slots around the character with proportional scaling across resolutions, keeping the centered 3D operator (`Scale 1.10`, `X 0.20`, `Y -1.30`, `Z 5.00`) unobstructed.
+  - **`Perimeter (Vertical)`**: Places primary weapon slots vertically (`90°` rotated icons and silhouettes, horizontal headers/stats preserved) along both sides of the character, with selectable **Vertical Weapon Orientation** (`Muzzle Up` / `Muzzle Down`).
+  - **`Vanilla`**: Switch back to the classic EFT equipment slot layout anytime in `F12`.
 - **Full Scope Support**: Works on the **GEAR** tab in the main menu / stash / hideout, in-raid inventory, and post-raid Scav loot transfer — without affecting looted enemy corpse panels (`ComplexStashPanel`).
 - **Auto-Hide Vanilla Silhouette**: Automatically hides the `character_pmc` silhouette image behind your equipment slots without global `OnPopulateMesh` hooks or per-frame UI scans.
 - **Interactive Camera Controls**:
@@ -16,7 +19,7 @@ Replaces the static `character_pmc` silhouette behind the left equipment slots o
 - **Real-Time Equipment & Weapon Sync**:
   - Helmets, armor, rigs, backpacks, eyewear, masks, headsets, armbands, and slung weapons update automatically via native `PlayerBody.SlotView` events.
   - Equipping, swapping, unequipping, or modding the weapon held in hands preloads missing bundles asynchronously via `ObjectsFactory.CreateItemAsync` and attaches the instantiated weapon directly.
-- **Trilingual `F12` Menu**: Supports **English** (default), **中文**, and **Русский**, plus an optional GUI Slot Layout Editor at the bottom of `F12`.
+- **Trilingual `F12` Menu**: Supports **English** (default), **中文**, and **Русский**, plus an optional GUI Slot Layout Editor at the bottom of `F12` with per-weapon-slot `Rotate 90°` toggle and JSON import/export.
 - **Performance First**:
   - Zero per-frame UI hierarchy scans, and skips redundant slot layout rebuilds on tab switches.
   - Filters out non-visual weapon refreshes (ammo counts, durability), defers weapon swaps during active in-raid hands actions, and avoids passing non-weapon held items (meds, consumables, grenades) to `PlayerModelLoader`.
@@ -25,12 +28,12 @@ Replaces the static `character_pmc` silhouette behind the left equipment slots o
 ## Installation
 
 1. Close Escape from Tarkov.
-2. Download `LiveGearPreview-1.2.0.zip` from [Releases](https://github.com/SakurabaMio/SPT-LiveGearPreview/releases) and extract it into your SPT root folder (so `LiveGearPreview.dll` lands in `BepInEx\plugins\LiveGearPreview.dll`).
-3. Launch the game and press `F12` → **Live Gear Preview** to customize layout mode, animations, wheel camera controls, visibility, rotation, scale, and offsets live.
+2. Download `LiveGearPreview-1.3.0.zip` from [Releases](https://github.com/SakurabaMio/SPT-LiveGearPreview/releases) and extract it into your SPT root folder (so `LiveGearPreview.dll` lands in `BepInEx\plugins\LiveGearPreview.dll`).
+3. Launch the game and press `F12` → **Live Gear Preview** to customize layout mode, weapon orientation, animations, wheel camera controls, visibility, rotation, scale, and offsets live.
 
 ## Configuration (`F12`)
 
-- **General**: Language (`English` / `中文` / `Русский`), Enable 3D Gear Preview, Equipment Slot Layout (`Perimeter` / `Vanilla`).
+- **General**: Language (`English` / `中文` / `Русский`), Enable 3D Gear Preview, Equipment Slot Layout (`Perimeter (Horizontal)` / `Perimeter (Vertical)` / `Vanilla`), Vertical Weapon Orientation (`Muzzle Up` / `Muzzle Down`).
 - **Visibility**: Independent switches for Stash/Menu, In-Raid Inventory, Cache Preview During Raid (default on), and Scav Loot Transfer.
 - **Appearance & Controls**: Auto-hide silhouette, Play Weapon Inspect Animations (default off), Mouse Wheel Camera Control (default off), remember rotation angle, drag sensitivity, initial yaw offset.
 - **Transform**: Model scale (`1.10`) and X / Y / Z offsets (`0.20`, `-1.30`, `5.00`).
