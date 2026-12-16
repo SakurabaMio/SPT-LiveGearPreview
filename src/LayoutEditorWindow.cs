@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.IO;
 using EFT.InventoryLogic;
 using EFT.UI.DragAndDrop;
 using UnityEngine;
@@ -13,10 +12,10 @@ namespace LiveGearPreview
         private static readonly string[] ShortNames = new[]
         {
             "Headwear", "Earpiece", "FaceCover", "Eyewear", "ArmBand",
-            "ArmorVest", "Dogtag", "Primary 1", "Primary 2", "Holster", "Scabbard"
+            "ArmorVest", "Dogtag", "Primary 1", "Primary 2", "Holster", "Scabbard", "Left Holster"
         };
 
-        private Rect _windowRect = new Rect(-1f, 80f, 415f, 770f);
+        private Rect _windowRect = new Rect(-1f, 80f, 415f, 640f);
         private EquipmentSlot _selectedSlot = EquipmentSlot.Headwear;
         private bool _mouseDragMode = true;
         private bool _snapToGrid = true;
@@ -37,6 +36,7 @@ namespace LiveGearPreview
         private float _dragStartH;
 
         private string _editFieldSlot = string.Empty;
+        private SlotRectData _editedData;
         private string _bufX = string.Empty;
         private string _bufY = string.Empty;
         private string _bufW = string.Empty;
@@ -53,6 +53,13 @@ namespace LiveGearPreview
             manager.CaptureOriginalIfNeeded();
             if (!manager.HasCaptured)
                 return;
+
+            if (_selectedSlot == SlotLayoutManager.LeftHolster && manager.GetSlotView(_selectedSlot) == null)
+            {
+                _selectedSlot = EquipmentSlot.Holster;
+                _isDraggingSlot = _isResizingSlot = false;
+                _editFieldSlot = string.Empty;
+            }
 
             if (_windowRect.x < 0f)
                 _windowRect.x = Mathf.Max(20f, Screen.width - _windowRect.width - 28f);
@@ -87,7 +94,7 @@ namespace LiveGearPreview
                 : null;
             float canvasScale = (rootCanvas != null && rootCanvas.scaleFactor > 0.01f) ? rootCanvas.scaleFactor : 1f;
 
-            Dictionary<EquipmentSlot, Rect> guiRects = new Dictionary<EquipmentSlot, Rect>(11);
+            Dictionary<EquipmentSlot, Rect> guiRects = new Dictionary<EquipmentSlot, Rect>(SlotLayoutManager.OrderedSlots.Length);
             for (int i = 0; i < SlotLayoutManager.OrderedSlots.Length; i++)
             {
                 EquipmentSlot slot = SlotLayoutManager.OrderedSlots[i];
@@ -181,7 +188,7 @@ namespace LiveGearPreview
                         data.Height = SnapVal(nh);
                     }
 
-                    manager.ApplySlot(_selectedSlot);
+                    manager.EditSlot(_selectedSlot);
                     SyncTextBuffers(data);
                 }
                 e.Use();
@@ -230,34 +237,45 @@ namespace LiveGearPreview
             GUILayout.EndHorizontal();
 
             GUILayout.Space(4f);
+            GUILayout.Label(manager.ActiveSave < 0 ? "Save a copy to Custom 1, 2 or 3" :
+                "Editing " + Plugin.CustomLayouts[manager.ActiveSave]);
             GUILayout.BeginHorizontal();
-            if (GUILayout.Button("Save & Copy JSON", GUILayout.Height(28f)))
+            for (int i = 0; i < Plugin.CustomLayouts.Length; i++)
             {
-                string json = manager.ExportJson();
-                GUIUtility.systemCopyBuffer = json;
-                try
-                {
-                    File.WriteAllText(SlotLayoutManager.GetSavedFilePath(), json);
-                    SetStatus("Copied JSON to clipboard & saved to config!");
-                }
-                catch (Exception ex)
-                {
-                    SetStatus("Copied JSON (file save failed: " + ex.Message + ")");
-                }
+                if (GUILayout.Button("Save " + (i + 1), GUILayout.Height(26f)) && manager.SaveLayout(i, true))
+                    SetStatus("Saved and selected " + Plugin.CustomLayouts[i]);
             }
-            if (GUILayout.Button("Load Clipboard", GUILayout.Height(28f), GUILayout.Width(120f)))
+            GUILayout.EndHorizontal();
+            GUILayout.BeginHorizontal();
+            for (int i = 0; i < Plugin.CustomLayouts.Length; i++)
             {
-                if (manager.ImportJson(GUIUtility.systemCopyBuffer))
+                if (GUILayout.Button("Load " + (i + 1), GUILayout.Height(26f)) && manager.LoadLayout(i, true))
                 {
                     SyncTextBuffers(manager.GetWorkingSlot(_selectedSlot));
-                    SetStatus("Loaded layout from clipboard.");
-                }
-                else
-                {
-                    SetStatus("Clipboard has no valid layout JSON.");
+                    SetStatus("Loaded " + Plugin.CustomLayouts[i]);
                 }
             }
             GUILayout.EndHorizontal();
+            bool autoSave = GUILayout.Toggle(manager.AutoSave, " Auto-save edits to the active Custom layout");
+            if (!autoSave && manager.AutoSave) manager.FlushAutoSave();
+            manager.AutoSave = autoSave;
+            GUILayout.BeginHorizontal();
+            if (GUILayout.Button("Copy JSON", GUILayout.Height(26f)))
+            {
+                GUIUtility.systemCopyBuffer = manager.ExportJson();
+                SetStatus("Copied layout to clipboard.");
+            }
+            if (GUILayout.Button("Load Clipboard", GUILayout.Height(26f)) && manager.ImportJson(GUIUtility.systemCopyBuffer))
+            {
+                SyncTextBuffers(manager.GetWorkingSlot(_selectedSlot));
+                SetStatus("Imported. Choose Save 1, 2 or 3 to keep this layout.");
+            }
+            GUILayout.EndHorizontal();
+            if (manager.SaveError != null)
+            {
+                SetStatus(manager.SaveError);
+                manager.SaveError = null;
+            }
 
             if (!string.IsNullOrEmpty(_statusMessage))
             {
@@ -268,7 +286,7 @@ namespace LiveGearPreview
             }
 
             GUILayout.Space(6f);
-            GUILayout.Label("1. Select Equipment Slot (Tab Ref: " +
+            GUILayout.Label("Equipment Slots (Tab Ref: " +
                 Mathf.RoundToInt(manager.TabRefSize.x) + "x" + Mathf.RoundToInt(manager.TabRefSize.y) + "):");
 
             for (int row = 0; row < 4; row++)
@@ -277,7 +295,8 @@ namespace LiveGearPreview
                 for (int col = 0; col < 3; col++)
                 {
                     int idx = row * 3 + col;
-                    if (idx >= SlotLayoutManager.OrderedSlots.Length)
+                    if (idx >= SlotLayoutManager.OrderedSlots.Length ||
+                        manager.GetSlotView(SlotLayoutManager.OrderedSlots[idx]) == null)
                     {
                         GUILayout.FlexibleSpace();
                         continue;
@@ -288,7 +307,9 @@ namespace LiveGearPreview
                     Color oldBg = GUI.backgroundColor;
                     if (selected) GUI.backgroundColor = new Color(0.95f, 0.72f, 0.22f);
 
-                    if (GUILayout.Button(ShortNames[idx], GUILayout.Height(24f), GUILayout.Width(120f)))
+                    string label = slot == EquipmentSlot.Holster && manager.GetSlotView(SlotLayoutManager.LeftHolster) != null
+                        ? "Right Holster" : ShortNames[idx];
+                    if (GUILayout.Button(label, GUILayout.Height(24f), GUILayout.Width(120f)))
                     {
                         _selectedSlot = slot;
                         SyncTextBuffers(manager.GetWorkingSlot(slot));
@@ -302,17 +323,18 @@ namespace LiveGearPreview
             SlotRectData current = manager.GetWorkingSlot(_selectedSlot);
             if (current != null)
             {
-                if (_editFieldSlot != _selectedSlot.ToString())
+                if (_editedData != current || _editFieldSlot != _selectedSlot.ToString())
                     SyncTextBuffers(current);
 
                 GUILayout.Space(8f);
                 GUILayout.BeginHorizontal();
-                GUILayout.Label("2. Slot: " + _selectedSlot.ToString(), GUILayout.Width(135f));
+                string slotName = _selectedSlot == SlotLayoutManager.LeftHolster ? SlotLayoutManager.LeftHolsterName : _selectedSlot.ToString();
+                GUILayout.Label(slotName, GUILayout.Width(135f));
                 bool newVisible = GUILayout.Toggle(current.Visible, " Visible", GUILayout.Width(72f));
                 if (newVisible != current.Visible)
                 {
                     current.Visible = newVisible;
-                    manager.ApplySlot(_selectedSlot);
+                    manager.EditSlot(_selectedSlot);
                 }
                 if (SlotLayoutManager.IsWeaponSlot(_selectedSlot))
                 {
@@ -324,7 +346,7 @@ namespace LiveGearPreview
                         current.Width = current.Height;
                         current.Height = tmp;
                         SyncTextBuffers(current);
-                        manager.ApplySlot(_selectedSlot);
+                        manager.EditSlot(_selectedSlot);
                     }
                 }
                 else
@@ -345,7 +367,7 @@ namespace LiveGearPreview
                 changed |= DrawFloatAxis("H", ref current.Height, ref _bufH, 40f, 400f);
 
                 if (changed)
-                    manager.ApplySlot(_selectedSlot);
+                    manager.EditSlot(_selectedSlot);
 
                 GUILayout.Space(4f);
                 GUILayout.BeginHorizontal();
@@ -360,7 +382,7 @@ namespace LiveGearPreview
                     current.Width = _copiedWidth;
                     current.Height = _copiedHeight;
                     SyncTextBuffers(current);
-                    manager.ApplySlot(_selectedSlot);
+                    manager.EditSlot(_selectedSlot);
                 }
                 GUILayout.EndHorizontal();
 
@@ -375,24 +397,16 @@ namespace LiveGearPreview
                 {
                     current.X = _rememberedCoordX;
                     SyncTextBuffers(current);
-                    manager.ApplySlot(_selectedSlot);
+                    manager.EditSlot(_selectedSlot);
                 }
                 if (GUILayout.Button("Align Y", GUILayout.Width(72f)))
                 {
                     current.Y = _rememberedCoordY;
                     SyncTextBuffers(current);
-                    manager.ApplySlot(_selectedSlot);
+                    manager.EditSlot(_selectedSlot);
                 }
                 GUILayout.EndHorizontal();
             }
-
-            GUILayout.Space(10f);
-            GUILayout.Label("3. 3D Character Model Framing:");
-            DrawConfigSlider("Scale", Plugin.ModelScale, 0.6f, 1.5f, 0.05f);
-            DrawConfigSlider("Pos X", Plugin.PositionX, -1.5f, 1.5f, 0.05f);
-            DrawConfigSlider("Pos Y", Plugin.PositionY, -2.5f, 1.0f, 0.05f);
-            DrawConfigSlider("Pos Z", Plugin.PositionZ, 2.0f, 10.0f, 0.1f);
-            DrawConfigSlider("Yaw", Plugin.DefaultYawOffset, -180f, 180f, 5f);
 
             GUILayout.EndScrollView();
         }
@@ -432,27 +446,9 @@ namespace LiveGearPreview
             return changed;
         }
 
-        private static void DrawConfigSlider(string label, BepInEx.Configuration.ConfigEntry<float> entry, float min, float max, float step)
-        {
-            if (entry == null) return;
-            GUILayout.BeginHorizontal();
-            GUILayout.Label(label, GUILayout.Width(45f));
-            float val = entry.Value;
-            float newVal = GUILayout.HorizontalSlider(val, min, max, GUILayout.Width(175f));
-            if (Mathf.Abs(newVal - val) > 0.004f)
-            {
-                entry.Value = (float)Math.Round(newVal, 2);
-            }
-            GUILayout.Label(entry.Value.ToString("F2", CultureInfo.InvariantCulture), GUILayout.Width(48f));
-            if (GUILayout.Button("-", GUILayout.Width(28f)))
-                entry.Value = Mathf.Clamp((float)Math.Round(entry.Value - step, 2), min, max);
-            if (GUILayout.Button("+", GUILayout.Width(28f)))
-                entry.Value = Mathf.Clamp((float)Math.Round(entry.Value + step, 2), min, max);
-            GUILayout.EndHorizontal();
-        }
-
         private void SyncTextBuffers(SlotRectData data)
         {
+            _editedData = data;
             _editFieldSlot = _selectedSlot.ToString();
             if (data == null) return;
             _bufX = data.X.ToString("F0", CultureInfo.InvariantCulture);

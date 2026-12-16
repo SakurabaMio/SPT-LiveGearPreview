@@ -6,7 +6,7 @@ Replaces the static `character_pmc` silhouette behind the left equipment slots o
 
 ## Features
 
-- **Three Equipment Slot Layouts (`Perimeter (Horizontal)` / `Perimeter (Vertical)` / `Vanilla`)**:
+- **Three Built-in Layouts (`Perimeter (Horizontal)` / `Perimeter (Vertical)` / `Vanilla`)**:
   - **`Perimeter (Horizontal)` (Default)**: Arranges equipment slots around the character with proportional scaling across resolutions, keeping the centered 3D operator (`Scale 1.10`, `X 0.20`, `Y -1.30`, `Z 5.00`) unobstructed.
   - **`Perimeter (Vertical)`**: Places primary weapon slots vertically (`90°` rotated icons and silhouettes, horizontal headers/stats preserved) along both sides of the character, with selectable **Vertical Weapon Orientation** (`Muzzle Up` / `Muzzle Down`).
   - **`Vanilla`**: Switch back to the classic EFT equipment slot layout anytime in `F12`.
@@ -25,15 +25,23 @@ Replaces the static `character_pmc` silhouette behind the left equipment slots o
   - Filters out non-visual weapon refreshes (ammo counts, durability), defers weapon swaps during active in-raid hands actions, and avoids passing non-weapon held items (meds, consumables, grenades) to `PlayerModelLoader`.
   - Keeps the hidden preview cached (`0 FPS` when closed) between `Tab` presses in both Stash and Raid (`Cache Preview During Raid`, default: on) and automatically releases raid resources at raid end via `GameWorld.Dispose`.
 
+## Saving your layout
+
+Open the Layout Editor from F12 on the GEAR page. After editing, click **Save 1**, **Save 2**, or **Save 3** to save and select a layout. The game reloads your selection on startup. Switch layouts with **Load 1–3** or the F12 layout menu. Optional auto-save starts off and applies to subsequent edits to the active Custom layout.
+
+If you used **Save & Copy JSON** in a previous version, select **Custom 1** to load that file. Adjust model position, scale and yaw globally in F12. **Load Clipboard** also imports model settings included in a shared JSON file.
+
+**Experimental DualWield support** lets you edit both holster slots independently when DualWield is installed. Screenshots and feedback are welcome.
+
 ## Installation
 
 1. Close Escape from Tarkov.
-2. Download `LiveGearPreview-1.3.0.zip` from [Releases](https://github.com/SakurabaMio/SPT-LiveGearPreview/releases) and extract it into your SPT root folder (so `LiveGearPreview.dll` lands in `BepInEx\plugins\LiveGearPreview.dll`).
+2. Download `LiveGearPreview-1.4.0.zip` from [Releases](https://github.com/SakurabaMio/SPT-LiveGearPreview/releases) and extract it into your SPT root folder (so `LiveGearPreview.dll` lands in `BepInEx\plugins\LiveGearPreview.dll`).
 3. Launch the game and press `F12` → **Live Gear Preview** to customize layout mode, weapon orientation, animations, wheel camera controls, visibility, rotation, scale, and offsets live.
 
 ## Configuration (`F12`)
 
-- **General**: Language (`English` / `中文` / `Русский`), Enable 3D Gear Preview, Equipment Slot Layout (`Perimeter (Horizontal)` / `Perimeter (Vertical)` / `Vanilla`), Vertical Weapon Orientation (`Muzzle Up` / `Muzzle Down`).
+- **General**: Language (`English` / `中文` / `Русский`), Enable 3D Gear Preview, Equipment Slot Layout (`Perimeter (Horizontal)` / `Perimeter (Vertical)` / `Vanilla` / `Custom 1–3`), Vertical Weapon Orientation (`Muzzle Up` / `Muzzle Down`).
 - **Visibility**: Independent switches for Stash/Menu, In-Raid Inventory, Cache Preview During Raid (default on), and Scav Loot Transfer.
 - **Appearance & Controls**: Auto-hide silhouette, Play Weapon Inspect Animations (default off), Mouse Wheel Camera Control (default off), remember rotation angle, drag sensitivity, initial yaw offset.
 - **Transform**: Model scale (`1.10`) and X / Y / Z offsets (`0.20`, `-1.30`, `5.00`).

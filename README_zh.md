@@ -6,7 +6,7 @@
 
 ## 主要特性
 
-- **三套装备槽位布局一键切换（横向环绕 / 竖向武器环绕 / 原版）**：
+- **三套内置装备槽位布局（横向环绕 / 竖向武器环绕 / 原版）**：
   - **`Perimeter (Horizontal)`（默认）**：将装备槽位环绕排布并随分辨率等比缩放，让居中站立的 3D 角色（默认缩放 `1.10`、偏移 `X 0.20 / Y -1.30 / Z 5.00`）一览无余。
   - **`Perimeter (Vertical)`**：将两把主武器槽位旋转 `90°` 竖向置于角色左右两侧（标题栏、枪名、弹药耐久保持水平正放，武器图标与空槽剪影同步旋转适配），并在 `F12` 支持切换 **竖向武器枪口朝向**（`Muzzle Up` 朝上 / `Muzzle Down` 朝下）。
   - **`Vanilla`**：随时可在 `F12` 中切换回塔科夫原版布局。
@@ -25,10 +25,18 @@
   - 在仓库和同一次战局内关闭背包时默认隐藏挂起复用缓存（关闭时 `0 FPS` 开销），在撤离/阵亡退出战局（`GameWorld.Dispose`）或关闭 `战局内缓存角色预览` 开关时自动调用 `PlayerModelView.Close()` 彻底释放资源。
 - **F12 三语菜单与内置编辑器**：默认英文，支持一键切换 **English / 中文 / Русский**，并在 F12 底部保留悬浮 GUI 槽位布局编辑器（支持武器槽单槽 `Rotate 90°` 旋转及 JSON 导入导出）。
 
+## 保存和恢复布局
+
+在 GEAR 页面按 F12 打开布局编辑器。调整槽位后，点击 **Save 1、Save 2 或 Save 3**，保存并选中对应布局。下次启动游戏会自动加载上次选中的布局。用 **Load 1–3** 或 F12 的装备槽位布局选项切换存档。自动保存默认关闭，勾选后会保存当前 Custom 布局的后续编辑。
+
+旧版通过 **Save & Copy JSON** 保存的文件可在 **Custom 1** 中读取。模型位置、缩放和朝向在 F12 中统一调整。手动使用 **Load Clipboard** 也会导入 JSON 中的模型参数。
+
+**DualWield 兼容（实验性）** 装有 DualWield 时，编辑器支持分别调整两个枪套槽位。欢迎提供游戏截图和反馈。
+
 ## 安装方法
 
 1. 关闭游戏。
-2. 从 [Releases](https://github.com/SakurabaMio/SPT-LiveGearPreview/releases) 下载 `LiveGearPreview-1.3.0.zip` 并解压到 SPT 游戏根目录（确保文件路径为 `BepInEx\plugins\LiveGearPreview.dll`）。
+2. 从 [Releases](https://github.com/SakurabaMio/SPT-LiveGearPreview/releases) 下载 `LiveGearPreview-1.4.0.zip` 并解压到 SPT 游戏根目录（确保文件路径为 `BepInEx\plugins\LiveGearPreview.dll`）。
 3. 启动游戏后按 `F12` 打开 **Live Gear Preview**，支持随时切换语言、布局模式、竖向武器朝向、动画与滚轮开关以及微调位置缩放。
 
 ## 从源码构建

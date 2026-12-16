@@ -3,7 +3,8 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Text;
-using System.Text.RegularExpressions;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using EFT.InventoryLogic;
 using EFT.UI;
 using EFT.UI.DragAndDrop;
@@ -39,6 +40,10 @@ namespace LiveGearPreview
 
     internal sealed class SlotLayoutManager
     {
+        // DualHolster 1.3 appends this slot without extending EFT's enum.
+        internal const EquipmentSlot LeftHolster = (EquipmentSlot)15;
+        internal const string LeftHolsterName = "HolsterLeft";
+
         internal static readonly EquipmentSlot[] OrderedSlots = new[]
         {
             EquipmentSlot.Headwear,
@@ -51,11 +56,13 @@ namespace LiveGearPreview
             EquipmentSlot.FirstPrimaryWeapon,
             EquipmentSlot.SecondPrimaryWeapon,
             EquipmentSlot.Holster,
-            EquipmentSlot.Scabbard
+            EquipmentSlot.Scabbard,
+            LeftHolster
         };
 
         private sealed class OriginalSlotState
         {
+            internal int ViewId;
             internal SlotView View;
             internal RectTransform Rect;
             internal Transform Parent;
@@ -93,9 +100,16 @@ namespace LiveGearPreview
             internal Vector3 LocalScale;
         }
 
+        private static readonly HashSet<int> CustomSlotIds = new HashSet<int>();
         private static readonly HashSet<int> RotatedSlotIds = new HashSet<int>();
         private static readonly Dictionary<int, BackImageSnapshot> BackSnapshots =
             new Dictionary<int, BackImageSnapshot>(16);
+#if PREVIEW_DIAGNOSTICS
+        internal static string CacheSummary
+        {
+            get { return "Snapshots=" + BackSnapshots.Count + " Custom=" + CustomSlotIds.Count + " Rotated=" + RotatedSlotIds.Count; }
+        }
+#endif
 
         private readonly Dictionary<EquipmentSlot, OriginalSlotState> _originals =
             new Dictionary<EquipmentSlot, OriginalSlotState>(12);
@@ -116,6 +130,11 @@ namespace LiveGearPreview
         private string _lastConfigFacing;
         private Vector2 _tabRefSize;
 
+        internal static bool IsSlotViewCustom(SlotView view)
+        {
+            return view != null && CustomSlotIds.Contains(view.GetInstanceID());
+        }
+
         internal static bool IsSlotViewRotated(SlotView view)
         {
             return view != null && RotatedSlotIds.Contains(view.GetInstanceID());
@@ -132,13 +151,19 @@ namespace LiveGearPreview
             return slot == EquipmentSlot.FirstPrimaryWeapon ||
                    slot == EquipmentSlot.SecondPrimaryWeapon ||
                    slot == EquipmentSlot.Holster ||
+                   slot == LeftHolster ||
                    slot == EquipmentSlot.Scabbard;
         }
 
-        private static void SetSlotViewRotated(SlotView view, bool rotated)
+        private static void SetSlotViewState(SlotView view, bool custom, bool rotated)
         {
             if (view == null) return;
             int id = view.GetInstanceID();
+            if (custom)
+                CustomSlotIds.Add(id);
+            else
+                CustomSlotIds.Remove(id);
+
             if (rotated)
                 RotatedSlotIds.Add(id);
             else
@@ -149,6 +174,40 @@ namespace LiveGearPreview
         internal bool IsCustomApplied { get { return _isCustomApplied; } }
         internal Vector2 TabRefSize { get { return _tabRefSize; } }
 
+        private static bool HasLeftHolster(InventoryEquipment equipment)
+        {
+            if (equipment == null || equipment.Slots.Length <= (int)LeftHolster) return false;
+            Slot slot = equipment.GetSlot(LeftHolster);
+            return slot != null && slot.ID == LeftHolsterName;
+        }
+
+        internal void BeforeEquipmentShow(InventoryEquipment equipment)
+        {
+            if (!_captured || HasLeftHolster(equipment) == _originals.ContainsKey(LeftHolster))
+                return;
+
+            // DualHolster clones the right slot and remembers its geometry in its prefix.
+            // Give it native coordinates when the same tab switches equipment types.
+            string mode = _appliedLayoutMode;
+            if (_isCustomApplied) RestoreVanilla(false);
+            ReleaseSnapshots();
+            _appliedLayoutMode = mode;
+            _layoutDirty = true;
+        }
+
+        internal void ReleaseSnapshots()
+        {
+            FlushAutoSave();
+            foreach (OriginalSlotState state in _originals.Values)
+            {
+                CustomSlotIds.Remove(state.ViewId);
+                RotatedSlotIds.Remove(state.ViewId);
+                BackSnapshots.Remove(state.ViewId);
+            }
+            _originals.Clear();
+            _captured = false;
+        }
+
         internal void Attach(EquipmentTab tab)
         {
             if (tab == null) return;
@@ -156,8 +215,8 @@ namespace LiveGearPreview
             {
                 _tab = tab;
                 _tabRect = tab.GetComponent<RectTransform>();
-                _originals.Clear();
-                _captured = false;
+                ReleaseSnapshots();
+                _working.Clear();
                 _isCustomApplied = false;
                 _layoutDirty = true;
                 _appliedLayoutMode = null;
@@ -188,6 +247,8 @@ namespace LiveGearPreview
                 SlotView view;
                 if (!views.TryGetValue(slot, out view) || view == null)
                     continue;
+                if (slot == LeftHolster && !HasLeftHolster(ReflectionCache.GetEquipmentTabEquipment(_tab)))
+                    continue;
 
                 RectTransform rect = view.GetComponent<RectTransform>();
                 if (rect == null) continue;
@@ -208,6 +269,7 @@ namespace LiveGearPreview
                 LayoutElement le = view.GetComponent<LayoutElement>();
                 OriginalSlotState orig = new OriginalSlotState
                 {
+                    ViewId = view.GetInstanceID(),
                     View = view,
                     Rect = rect,
                     Parent = rect.parent,
@@ -252,7 +314,12 @@ namespace LiveGearPreview
 
                 _originals[slot] = orig;
 
-                if (!_working.ContainsKey(slot))
+                if (slot == LeftHolster && !_working.ContainsKey(slot) &&
+                    (_appliedLayoutMode == Plugin.LayoutPerimeterHorizontal || _appliedLayoutMode == Plugin.LayoutPerimeterVertical))
+                {
+                    SetLeftHolsterPreset(_appliedLayoutMode == Plugin.LayoutPerimeterVertical);
+                }
+                else if (!_working.ContainsKey(slot))
                 {
                     _working[slot] = new SlotRectData
                     {
@@ -291,6 +358,9 @@ namespace LiveGearPreview
         {
             CaptureOriginalIfNeeded();
             if (!_captured || _tab == null) return;
+#if PREVIEW_DIAGNOSTICS
+            Plugin.Layouts++;
+#endif
 
             for (int i = 0; i < OrderedSlots.Length; i++)
             {
@@ -334,10 +404,10 @@ namespace LiveGearPreview
                 orig.View.gameObject.SetActive(data.Visible);
 
             bool rotated = data.Visible && data.Rotated;
-            SetSlotViewRotated(orig.View, rotated);
+            SetSlotViewState(orig.View, true, rotated);
 
             LayoutRebuilder.ForceRebuildLayoutImmediate(rect);
-            ApplyBackImageRotation(orig.View, rotated);
+            ApplyBackImageTransform(orig.View, true, rotated);
             ApplyItemViewRotation(orig.View, rotated);
 
             if (orig.View._slotPlace != null)
@@ -362,13 +432,13 @@ namespace LiveGearPreview
             }
         }
 
-        internal static void ApplyBackImageRotation(SlotView view, bool rotated)
+        internal static void ApplyBackImageTransform(SlotView view, bool custom, bool rotated)
         {
             if (view == null || view.SlotBackImage == null)
                 return;
 
             RectTransform imgRect = view.SlotBackImage.rectTransform;
-            if (!rotated)
+            if (!custom)
             {
                 BackImageSnapshot snap;
                 if (BackSnapshots.TryGetValue(view.GetInstanceID(), out snap))
@@ -422,16 +492,19 @@ namespace LiveGearPreview
 
             float natW = Mathf.Max(1f, imgRect.sizeDelta.x);
             float natH = Mathf.Max(1f, imgRect.sizeDelta.y);
-            float scale = Mathf.Min((avail.y * 0.88f) / natW, (avail.x * 0.88f) / natH);
-            scale = Mathf.Clamp(scale, 0.05f, 1.2f);
+            float scale = rotated
+                ? Mathf.Min((avail.y * 0.88f) / natW, (avail.x * 0.88f) / natH)
+                : Mathf.Min((avail.x * 0.88f) / natW, (avail.y * 0.88f) / natH);
+            scale = Mathf.Clamp(scale, 0.05f, rotated ? 1.2f : 1.0f);
 
             imgRect.localPosition = new Vector3(localCenter.x, localCenter.y, imgRect.localPosition.z);
-            imgRect.localRotation = GetVerticalRotationQuaternion();
+            imgRect.localRotation = rotated ? GetVerticalRotationQuaternion() : Quaternion.identity;
             imgRect.localScale = new Vector3(scale, scale, 1f);
         }
 
         internal void RestoreVanilla(bool resetWorkingData)
         {
+            FlushAutoSave();
             if (!_captured || _tabRect == null)
                 return;
 
@@ -465,8 +538,8 @@ namespace LiveGearPreview
                 if (orig.View.SlotBackImage != null)
                     orig.View.SlotBackImage.preserveAspect = orig.OrigPreserveAspect;
 
-                SetSlotViewRotated(orig.View, false);
-                ApplyBackImageRotation(orig.View, false);
+                SetSlotViewState(orig.View, false, false);
+                ApplyBackImageTransform(orig.View, false, false);
                 ApplyItemViewRotation(orig.View, false);
 
                 if (!orig.View.gameObject.activeSelf)
@@ -511,39 +584,59 @@ namespace LiveGearPreview
             string desiredFacing = Plugin.VerticalWeaponFacing != null ? Plugin.VerticalWeaponFacing.Value : Plugin.FacingMuzzleUp;
             bool wantVanilla = string.Equals(desiredMode, Plugin.LayoutVanilla, StringComparison.OrdinalIgnoreCase);
             bool wantVertical = string.Equals(desiredMode, Plugin.LayoutPerimeterVertical, StringComparison.OrdinalIgnoreCase);
-            string canonicalPerimeterMode = wantVertical ? Plugin.LayoutPerimeterVertical : Plugin.LayoutPerimeterHorizontal;
+            int index = Array.IndexOf(Plugin.CustomLayouts, desiredMode);
 
             bool configModeChanged = !string.Equals(_lastConfigLayoutMode, desiredMode, StringComparison.OrdinalIgnoreCase);
             bool configFacingChanged = !string.Equals(_lastConfigFacing, desiredFacing, StringComparison.OrdinalIgnoreCase);
+            if (configModeChanged) FlushAutoSave();
 
             if (wantVanilla)
             {
-                if (_isCustomApplied || !string.Equals(_appliedLayoutMode, Plugin.LayoutVanilla, StringComparison.Ordinal))
-                    RestoreVanilla(false);
+                if (_isCustomApplied || configModeChanged || !string.Equals(_appliedLayoutMode, Plugin.LayoutVanilla, StringComparison.Ordinal))
+                    RestoreVanilla(true);
                 _appliedLayoutMode = Plugin.LayoutVanilla;
                 _lastConfigLayoutMode = desiredMode;
                 _lastConfigFacing = desiredFacing;
                 return;
             }
 
-            if (string.Equals(_appliedLayoutMode, Plugin.LayoutVanilla, StringComparison.Ordinal) ||
-                string.IsNullOrEmpty(_appliedLayoutMode) ||
-                configModeChanged)
+            if (configModeChanged || string.IsNullOrEmpty(_appliedLayoutMode) ||
+                _appliedLayoutMode == Plugin.LayoutVanilla ||
+                (index >= 0 && (_revision != Revisions[index] || _layoutDirty)))
             {
-                LoadPerimeterPreset(wantVertical);
-            }
-            else if (configFacingChanged)
-            {
-                RefreshRotatedVisuals();
+                if (index < 0 || !LoadLayout(index, false))
+                {
+                    LoadPerimeterPreset(wantVertical);
+                    if (index >= 0) _revision = Revisions[index];
+                }
             }
             else if (_layoutDirty || !_isCustomApplied || NeedsPerimeterRelayout())
             {
                 ApplyWorkingLayout();
             }
+            else
+            {
+                // DualHolster rewrites these rects on every Show, including single-slot profiles.
+                ReapplyIfMoved(EquipmentSlot.FirstPrimaryWeapon);
+                ReapplyIfMoved(EquipmentSlot.Holster);
+                ReapplyIfMoved(LeftHolster);
+                if (configFacingChanged) RefreshRotatedVisuals();
+            }
 
-            _appliedLayoutMode = canonicalPerimeterMode;
             _lastConfigLayoutMode = desiredMode;
             _lastConfigFacing = desiredFacing;
+        }
+
+        private void ReapplyIfMoved(EquipmentSlot slot)
+        {
+            OriginalSlotState orig;
+            SlotRectData data;
+            if (!_originals.TryGetValue(slot, out orig) || orig.Rect == null || !_working.TryGetValue(slot, out data))
+                return;
+            if (orig.Rect.parent != _tab.transform || orig.View.gameObject.activeSelf != data.Visible ||
+                orig.Rect.anchoredPosition != new Vector2(data.X, data.Y) ||
+                orig.Rect.sizeDelta != new Vector2(data.Width, data.Height))
+                ApplySlot(slot);
         }
 
         private void RefreshRotatedVisuals()
@@ -561,7 +654,7 @@ namespace LiveGearPreview
                     continue;
 
                 bool rotated = data.Visible && data.Rotated;
-                ApplyBackImageRotation(orig.View, rotated);
+                ApplyBackImageTransform(orig.View, true, rotated);
                 ApplyItemViewRotation(orig.View, rotated);
                 if (rotated && orig.View._slotPlace != null)
                     orig.View.ScaleItem(orig.View._slotPlace.rect.size);
@@ -595,6 +688,7 @@ namespace LiveGearPreview
 
         internal void LoadPerimeterPreset(bool verticalWeapons)
         {
+            FlushAutoSave();
             CaptureOriginalIfNeeded();
             if (!_captured) return;
 
@@ -634,8 +728,21 @@ namespace LiveGearPreview
                 SetWorkingScaled(EquipmentSlot.Scabbard, 240f, -215f, 100f, 100f, sx, sy, false);
             }
 
+            if (_originals.ContainsKey(LeftHolster))
+                SetLeftHolsterPreset(verticalWeapons);
+            else
+                _working.Remove(LeftHolster);
             ApplyWorkingLayout();
             _appliedLayoutMode = verticalWeapons ? Plugin.LayoutPerimeterVertical : Plugin.LayoutPerimeterHorizontal;
+        }
+
+        private void SetLeftHolsterPreset(bool verticalWeapons)
+        {
+            SlotRectData right = _working[EquipmentSlot.Holster];
+            // Match the preset column gap and the row pitch including the title bar.
+            float x = verticalWeapons ? right.X : right.X + right.Width * 1.10f;
+            float y = verticalWeapons ? right.Y + right.Height * 1.30f : right.Y;
+            SetWorking(LeftHolster, x, y, right.Width, right.Height, true, false);
         }
 
         private void SetWorkingScaled(EquipmentSlot slot, float x, float y, float w, float h, float sx, float sy, bool rotated)
@@ -659,8 +766,7 @@ namespace LiveGearPreview
                 Visible = true,
                 Rotated = false
             };
-            ApplySlot(slot);
-            _isCustomApplied = true;
+            EditSlot(slot);
         }
 
         private void SetWorking(EquipmentSlot slot, float x, float y, float w, float h, bool visible, bool rotated)
@@ -696,12 +802,13 @@ namespace LiveGearPreview
             {
                 EquipmentSlot slot = OrderedSlots[i];
                 SlotRectData data;
+                if (slot == LeftHolster && !_originals.ContainsKey(slot)) continue;
                 if (!_working.TryGetValue(slot, out data)) continue;
 
                 if (written > 0) sb.AppendLine(",");
                 sb.AppendFormat(inv,
                     "    \"{0}\": {{ \"x\": {1:F1}, \"y\": {2:F1}, \"w\": {3:F1}, \"h\": {4:F1}, \"visible\": {5}, \"rotated\": {6} }}",
-                    slot.ToString(),
+                    slot == LeftHolster ? LeftHolsterName : slot.ToString(),
                     data.X,
                     data.Y,
                     data.Width,
@@ -717,59 +824,196 @@ namespace LiveGearPreview
             return sb.ToString();
         }
 
-        internal bool ImportJson(string json)
+        internal int ActiveSave { get { return Array.IndexOf(Plugin.CustomLayouts, _appliedLayoutMode); } }
+        internal bool AutoSave;
+        internal string SaveError;
+        private float _saveAt;
+        private static readonly int[] Revisions = new int[Plugin.CustomLayouts.Length];
+        private int _revision;
+
+        internal void EditSlot(EquipmentSlot slot)
         {
-            if (string.IsNullOrEmpty(json))
-                return false;
-
-            CultureInfo inv = CultureInfo.InvariantCulture;
-            Match modelMatch = Regex.Match(
-                json,
-                "\"model\"\\s*:\\s*\\{[^}]*?\"scale\"\\s*:\\s*([-0-9.]+)[^}]*?\"x\"\\s*:\\s*([-0-9.]+)[^}]*?\"y\"\\s*:\\s*([-0-9.]+)[^}]*?\"z\"\\s*:\\s*([-0-9.]+)(?:[^}]*?\"yawOffset\"\\s*:\\s*([-0-9.]+))?");
-
-            if (modelMatch.Success)
-            {
-                float val;
-                if (float.TryParse(modelMatch.Groups[1].Value, NumberStyles.Float, inv, out val)) Plugin.ModelScale.Value = val;
-                if (float.TryParse(modelMatch.Groups[2].Value, NumberStyles.Float, inv, out val)) Plugin.PositionX.Value = val;
-                if (float.TryParse(modelMatch.Groups[3].Value, NumberStyles.Float, inv, out val)) Plugin.PositionY.Value = val;
-                if (float.TryParse(modelMatch.Groups[4].Value, NumberStyles.Float, inv, out val)) Plugin.PositionZ.Value = val;
-                if (modelMatch.Groups[5].Success && float.TryParse(modelMatch.Groups[5].Value, NumberStyles.Float, inv, out val))
-                    Plugin.DefaultYawOffset.Value = val;
-            }
-
-            MatchCollection slotMatches = Regex.Matches(
-                json,
-                "\"([A-Za-z0-9]+)\"\\s*:\\s*\\{\\s*\"x\"\\s*:\\s*([-0-9.]+)\\s*,\\s*\"y\"\\s*:\\s*([-0-9.]+)\\s*,\\s*\"w\"\\s*:\\s*([-0-9.]+)\\s*,\\s*\"h\"\\s*:\\s*([-0-9.]+)\\s*,\\s*\"visible\"\\s*:\\s*(true|false)(?:\\s*,\\s*\"rotated\"\\s*:\\s*(true|false))?\\s*\\}");
-
-            if (slotMatches.Count == 0)
-                return false;
-
-            for (int i = 0; i < slotMatches.Count; i++)
-            {
-                Match m = slotMatches[i];
-                EquipmentSlot slot;
-                if (!Enum.TryParse(m.Groups[1].Value, out slot))
-                    continue;
-
-                float x, y, w, h;
-                if (!float.TryParse(m.Groups[2].Value, NumberStyles.Float, inv, out x)) continue;
-                if (!float.TryParse(m.Groups[3].Value, NumberStyles.Float, inv, out y)) continue;
-                if (!float.TryParse(m.Groups[4].Value, NumberStyles.Float, inv, out w)) continue;
-                if (!float.TryParse(m.Groups[5].Value, NumberStyles.Float, inv, out h)) continue;
-                bool visible = string.Equals(m.Groups[6].Value, "true", StringComparison.OrdinalIgnoreCase);
-                bool rotated = m.Groups[7].Success && string.Equals(m.Groups[7].Value, "true", StringComparison.OrdinalIgnoreCase);
-
-                SetWorking(slot, x, y, w, h, visible, rotated);
-            }
-
-            ApplyWorkingLayout();
-            return true;
+            ApplySlot(slot);
+            _isCustomApplied = true;
+            if (AutoSave && ActiveSave >= 0) _saveAt = Time.realtimeSinceStartup + 0.8f;
         }
 
-        internal static string GetSavedFilePath()
+        internal void UpdateAutoSave()
         {
-            return Path.Combine(BepInEx.Paths.ConfigPath, "LiveGearPreview_CustomLayout.json");
+            if (_saveAt > 0 && (!Plugin.EnableLayoutEditor.Value || Time.realtimeSinceStartup >= _saveAt))
+                FlushAutoSave();
+        }
+
+        internal void FlushAutoSave()
+        {
+            if (_saveAt <= 0) return;
+            _saveAt = 0;
+            if (ActiveSave >= 0 && _revision == Revisions[ActiveSave]) SaveLayout(ActiveSave, false);
+        }
+
+        private static string SavedPath(int index)
+        {
+            string suffix = index == 0 ? string.Empty : (index + 1).ToString(CultureInfo.InvariantCulture);
+            return Path.Combine(BepInEx.Paths.ConfigPath, "LiveGearPreview_CustomLayout" + suffix + ".json");
+        }
+
+        private void SelectSave(int index)
+        {
+            _revision = Revisions[index];
+            _appliedLayoutMode = _lastConfigLayoutMode = Plugin.CustomLayouts[index];
+            SaveError = null;
+        }
+
+        internal bool SaveLayout(int index, bool select)
+        {
+            _saveAt = 0;
+            string path = SavedPath(index);
+            string temp = path + ".tmp";
+            try
+            {
+                JObject layout = JObject.Parse(ExportJson());
+                // Retain a saved optional slot when editing on a client without DualHolster.
+                if (!_originals.ContainsKey(LeftHolster) && File.Exists(path))
+                {
+                    try
+                    {
+                        JObject old = JObject.Parse(File.ReadAllText(path));
+                        JObject slots = old["slots"] as JObject;
+                        if (slots != null && slots[LeftHolsterName] != null)
+                        {
+                            SlotRectData left = ReadSlot(old, LeftHolster);
+                            layout["slots"][LeftHolsterName] = JObject.FromObject(new {
+                                x = left.X, y = left.Y, w = left.Width, h = left.Height,
+                                visible = left.Visible, rotated = left.Rotated });
+                        }
+                    }
+                    catch (JsonException) { /* Replacing an invalid file keeps its backup. */ }
+                }
+                ParseSlots(layout);
+                File.WriteAllText(temp, layout.ToString());
+                if (File.Exists(path)) File.Replace(temp, path, path + ".bak");
+                else File.Move(temp, path);
+                Revisions[index]++;
+                SelectSave(index);
+                if (select) Plugin.LayoutMode.Value = Plugin.CustomLayouts[index];
+                return true;
+            }
+            catch (Exception ex)
+            {
+                SaveError = "Save failed: " + ex.Message;
+                Plugin.LogWarning(SaveError);
+                return false;
+            }
+        }
+
+        internal bool LoadLayout(int index, bool select)
+        {
+            FlushAutoSave();
+            try
+            {
+                string path = SavedPath(index);
+                if (!File.Exists(path)) throw new IOException(Plugin.CustomLayouts[index] + " is empty. Save a layout first.");
+                ApplyDocument(JObject.Parse(File.ReadAllText(path)), false);
+                SelectSave(index);
+                if (select) Plugin.LayoutMode.Value = Plugin.CustomLayouts[index];
+                return true;
+            }
+            catch (Exception ex)
+            {
+                SaveError = "Load failed: " + ex.Message;
+                Plugin.LogWarning(SaveError);
+                return false;
+            }
+        }
+
+        private static float Number(JObject obj, string key)
+        {
+            JToken token = obj[key];
+            if (token == null || (token.Type != JTokenType.Integer && token.Type != JTokenType.Float))
+                throw new JsonException("Missing number " + key);
+            float value = (float)token;
+            if (float.IsNaN(value) || float.IsInfinity(value) || Math.Abs(value) > 10000f)
+                throw new JsonException("Invalid number " + key);
+            return value;
+        }
+
+        private SlotRectData ReadSlot(JObject document, EquipmentSlot slot)
+        {
+            string name = slot == LeftHolster ? LeftHolsterName : slot.ToString();
+            JObject data = document["slots"][name] as JObject;
+            if (data == null || data["visible"] == null || data["visible"].Type != JTokenType.Boolean ||
+                (data["rotated"] != null && data["rotated"].Type != JTokenType.Boolean))
+                throw new JsonException("Invalid slot " + name);
+            float sx = 1f, sy = 1f;
+            JObject size = document["tabRefSize"] as JObject;
+            if (size != null)
+            {
+                float width = Number(size, "w"), height = Number(size, "h");
+                if (width <= 0 || height <= 0) throw new JsonException("Invalid reference size");
+                sx = _tabRefSize.x / width;
+                sy = _tabRefSize.y / height;
+            }
+            SlotRectData result = new SlotRectData {
+                Slot = slot, X = Number(data, "x") * sx, Y = Number(data, "y") * sy,
+                Width = Number(data, "w") * sx, Height = Number(data, "h") * sy,
+                Visible = (bool)data["visible"], Rotated = (bool?)data["rotated"] ?? false
+            };
+            if (result.Width < 1 || result.Height < 1 || result.Width > 4096 || result.Height > 4096 ||
+                Math.Abs(result.X) > 4096 || Math.Abs(result.Y) > 4096)
+                throw new JsonException("Invalid dimensions for " + name);
+            return result;
+        }
+
+        private Dictionary<EquipmentSlot, SlotRectData> ParseSlots(JObject document)
+        {
+            JObject slots = document["slots"] as JObject;
+            if (slots == null) throw new JsonException("Missing slots");
+            var parsed = new Dictionary<EquipmentSlot, SlotRectData>();
+            foreach (EquipmentSlot slot in OrderedSlots)
+            {
+                if (slot == LeftHolster && (!_originals.ContainsKey(slot) || slots[LeftHolsterName] == null)) continue;
+                if (!_originals.ContainsKey(slot)) continue;
+                parsed.Add(slot, ReadSlot(document, slot));
+            }
+            if (parsed.Count == 0) throw new JsonException("No matching slots");
+            return parsed;
+        }
+
+        private void ApplyDocument(JObject document, bool importModel)
+        {
+            var parsed = ParseSlots(document);
+            JObject model = document["model"] as JObject;
+            if (importModel && model != null)
+            {
+                float scale = Number(model, "scale"), x = Number(model, "x"), y = Number(model, "y"), z = Number(model, "z");
+                float yaw = model["yawOffset"] == null ? Plugin.DefaultYawOffset.Value : Number(model, "yawOffset");
+                Plugin.ModelScale.Value = scale;
+                Plugin.PositionX.Value = x;
+                Plugin.PositionY.Value = y;
+                Plugin.PositionZ.Value = z;
+                Plugin.DefaultYawOffset.Value = yaw;
+            }
+            foreach (var pair in parsed) _working[pair.Key] = pair.Value;
+            if (_originals.ContainsKey(LeftHolster) && !parsed.ContainsKey(LeftHolster))
+                SetLeftHolsterPreset(_working[EquipmentSlot.FirstPrimaryWeapon].Rotated);
+            ApplyWorkingLayout();
+        }
+
+        internal bool ImportJson(string json)
+        {
+            FlushAutoSave();
+            try
+            {
+                ApplyDocument(JObject.Parse(json), true);
+                _appliedLayoutMode = "Clipboard";
+                SaveError = null;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                SaveError = "Import failed: " + ex.Message;
+                return false;
+            }
         }
     }
 }

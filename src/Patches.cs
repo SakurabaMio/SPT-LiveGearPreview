@@ -41,7 +41,7 @@ namespace LiveGearPreview
                     typeof(InsuranceCompany),
                     typeof(bool)
                 });
-            PatchRequired(harmony, equipmentTabShow, postfix: "OnEquipmentTabShow");
+            PatchRequired(harmony, equipmentTabShow, prefix: "BeforeEquipmentTabShow", postfix: "OnEquipmentTabShow");
 
             PatchRequired(
                 harmony,
@@ -130,6 +130,21 @@ namespace LiveGearPreview
             }
         }
 
+        [HarmonyBefore("itsripper.dualwield.dualholster")]
+        private static void BeforeEquipmentTabShow(EquipmentTab __instance, InventoryEquipment __1)
+        {
+            try
+            {
+                GearModelController controller = __instance.GetComponent<GearModelController>();
+                if (controller != null) controller.BeforeEquipmentShow(__1);
+            }
+            catch (Exception ex)
+            {
+                Plugin.LogError("BeforeEquipmentTabShow failed: " + ex);
+            }
+        }
+
+        [HarmonyAfter("itsripper.dualwield.dualholster")]
         private static void OnEquipmentTabShow(EquipmentTab __instance)
         {
             try
@@ -227,9 +242,9 @@ namespace LiveGearPreview
         {
             try
             {
-                if (__instance != null && SlotLayoutManager.IsSlotViewRotated(__instance))
+                if (__instance != null && SlotLayoutManager.IsSlotViewCustom(__instance))
                 {
-                    SlotLayoutManager.ApplyBackImageRotation(__instance, true);
+                    SlotLayoutManager.ApplyBackImageTransform(__instance, true, SlotLayoutManager.IsSlotViewRotated(__instance));
                 }
             }
             catch (Exception ex)

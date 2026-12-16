@@ -1,7 +1,8 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $false)]
-    [string]$GamePath = 'D:\Games\Client.0.16.9.5.40743'
+    [string]$GamePath = 'D:\Games\Client.0.16.9.5.40743',
+    [switch]$Diagnostics
 )
 
 $ErrorActionPreference = 'Stop'
@@ -14,6 +15,7 @@ $coreDlls = @('BepInEx.dll', '0Harmony.dll') | ForEach-Object { Join-Path $core 
 $managedDlls = @(
     'AnimationSystem.Types.dll',
     'Assembly-CSharp.dll',
+    'Newtonsoft.Json.dll',
     'Assembly-CSharp-firstpass.dll',
     'Comfort.dll',
     'Comfort.Unity.dll',
@@ -40,6 +42,11 @@ foreach ($assembly in $assemblies) {
 }
 
 $outputDirectory = Join-Path $PSScriptRoot 'artifacts\bin'
+$compilerOptions = @()
+if ($Diagnostics) {
+    $outputDirectory = Join-Path $PSScriptRoot 'artifacts\diagnostics'
+    $compilerOptions += '/define:PREVIEW_DIAGNOSTICS'
+}
 $null = New-Item -ItemType Directory -Path $outputDirectory -Force
 $outDll = Join-Path $outputDirectory 'LiveGearPreview.dll'
 
@@ -54,7 +61,8 @@ $sources = @(
     (Join-Path $PSScriptRoot 'src\Plugin.cs')
 )
 
-& $compiler /nologo /codepage:65001 /target:library /optimize+ /warnaserror+ ('/out:' + $outDll) $references $sources
+# EFT ships Newtonsoft.Json targeting netstandard 2.0 with the Unity 2.1 facade.
+& $compiler /nologo /codepage:65001 /target:library /optimize+ /warnaserror+ /warnaserror-:1701 $compilerOptions ('/out:' + $outDll) $references $sources
 if ($LASTEXITCODE -ne 0) {
     throw "Compilation failed with exit code $LASTEXITCODE."
 }

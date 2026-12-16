@@ -8,14 +8,21 @@ using EFT.UI;
 using HarmonyLib;
 using UnityEngine;
 
-[assembly: System.Reflection.AssemblyVersion("1.3.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.3.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.4.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.4.0.0")]
 [assembly: System.Reflection.AssemblyTitle("Live Gear Preview")]
 [assembly: System.Reflection.AssemblyCompany("SakurabaMio")]
 
 namespace LiveGearPreview
 {
-    [BepInPlugin(Id, "Live Gear Preview", "1.3.0")]
+    [Flags]
+    internal enum PreviewChange
+    {
+        None = 0, Context = 1, Language = 2, Layout = 4, Transform = 8,
+        Yaw = 16, Animation = 32, Speed = 64, Camera = 128, Silhouette = 256
+    }
+
+    [BepInPlugin(Id, "Live Gear Preview", "1.4.0")]
     [BepInProcess("EscapeFromTarkov.exe")]
     public sealed class Plugin : BaseUnityPlugin
     {
@@ -24,6 +31,7 @@ namespace LiveGearPreview
         internal const string LayoutPerimeterHorizontal = "Perimeter (Horizontal)";
         internal const string LayoutPerimeterVertical = "Perimeter (Vertical)";
         internal const string LayoutVanilla = "Vanilla";
+        internal static readonly string[] CustomLayouts = { "Custom 1", "Custom 2", "Custom 3" };
 
         internal const string FacingMuzzleUp = "Muzzle Up";
         internal const string FacingMuzzleDown = "Muzzle Down";
@@ -60,10 +68,25 @@ namespace LiveGearPreview
         private static readonly List<GearModelController> Controllers = new List<GearModelController>(2);
 
         private Harmony _harmony;
-        private int _settingsDirty;
-        private int _languageDirty;
-        private int _yawDirty;
-        private int _animateDirty;
+        private int _pendingChanges;
+#if PREVIEW_DIAGNOSTICS
+        private ConfigEntry<bool> _diagnostics;
+        internal static int Loads, Hits, Layouts, Syncs, Fallbacks;
+        private int _settings, _context;
+        private float _nextReport;
+        private string _lastReport;
+
+        private void Report()
+        {
+            if (!_diagnostics.Value || Time.realtimeSinceStartup < _nextReport) return;
+            _nextReport = Time.realtimeSinceStartup + 2f;
+            string report = "[LGP-Test] Loads=" + Loads + " Hits=" + Hits + " Layouts=" + Layouts +
+                " Settings=" + _settings + " Context=" + _context + " Sync=" + Syncs +
+                " Fallback=" + Fallbacks + " " + SlotLayoutManager.CacheSummary;
+            if (report != _lastReport) Logger.LogInfo(report);
+            _lastReport = report;
+        }
+#endif
         private string _lastLanguage;
 
         private void Awake()
@@ -94,6 +117,15 @@ namespace LiveGearPreview
         private void Configure()
         {
             Localization.Clear();
+#if PREVIEW_DIAGNOSTICS
+            _diagnostics = BindSetting("Diagnostics", "PreviewDiagnostics", false,
+                "Log cumulative preview counters.", null, -20,
+                "开发测试", "Diagnostics", "Диагностика",
+                "预览诊断日志", "Preview Diagnostics", "Журнал предпросмотра",
+                "向 BepInEx 日志写入预览加载、缓存、布局与刷新计数。",
+                "Log preview loads, cache hits, layouts and refreshes to BepInEx.",
+                "Записывать в BepInEx счётчики загрузки, кэша, макета и обновлений.");
+#endif
 
             Language = BindSetting(
                 "General",
@@ -128,14 +160,15 @@ namespace LiveGearPreview
                 "General",
                 "LayoutMode",
                 LayoutPerimeterHorizontal,
-                "Choose between Perimeter (Horizontal), Perimeter (Vertical), and Vanilla slot layouts.",
-                new AcceptableValueList<string>(LayoutPerimeterHorizontal, LayoutPerimeterVertical, LayoutVanilla),
+                "Select a built-in layout or one of three saved layouts.",
+                new AcceptableValueList<string>(LayoutPerimeterHorizontal, LayoutPerimeterVertical, LayoutVanilla,
+                    CustomLayouts[0], CustomLayouts[1], CustomLayouts[2]),
                 90,
                 "常规", "General", "Основные",
                 "装备槽位布局", "Equipment Slot Layout", "Макет слотов экипировки",
-                "Perimeter (Horizontal) = 横向环绕布局（默认）；Perimeter (Vertical) = 主武器竖向环绕布局；Vanilla = 塔科夫原版布局。",
-                "Perimeter (Horizontal) = surround layout with horizontal weapons (default); Perimeter (Vertical) = vertical weapons on sides; Vanilla = classic EFT layout.",
-                "Perimeter (Horizontal) = слоты по краям, оружие горизонтально (по умолчанию); Perimeter (Vertical) = оружие вертикально по бокам; Vanilla = стандартный макет EFT.");
+                "选择横向环绕、竖向环绕、原版或编辑器保存的 Custom 1–3。重启后自动恢复所选布局。",
+                "Choose Horizontal, Vertical, Vanilla or Custom 1–3. Save custom layouts in the editor. The selected layout loads on startup.",
+                "Выберите горизонтальный, вертикальный, стандартный макет или Custom 1–3. Сохраните макет в редакторе для загрузки при запуске.");
 
             VerticalWeaponFacing = BindSetting(
                 "General",
@@ -373,23 +406,47 @@ namespace LiveGearPreview
             return entry;
         }
 
+        private static PreviewChange ChangeFor(ConfigEntryBase entry)
+        {
+            if (entry == Language) return PreviewChange.Language;
+            if (entry == LayoutMode || entry == VerticalWeaponFacing) return PreviewChange.Layout;
+            if (entry == PositionX || entry == PositionY || entry == PositionZ || entry == ModelScale)
+                return PreviewChange.Transform;
+            if (entry == DefaultYawOffset) return PreviewChange.Yaw;
+            if (entry == AnimateWeapon) return PreviewChange.Animation;
+            if (entry == RotationSpeedMultiplier) return PreviewChange.Speed;
+            if (entry == EnableWheelCameraControl) return PreviewChange.Camera;
+            if (entry == HideSilhouette) return PreviewChange.Silhouette;
+            if (entry == EnableLayoutEditor || entry == RememberRotation) return PreviewChange.None;
+            return PreviewChange.Context;
+        }
+
         private void OnSettingChanged(object sender, SettingChangedEventArgs e)
         {
-            if (e != null && e.ChangedSetting == Language)
-                Interlocked.Exchange(ref _languageDirty, 1);
-
-            if (e != null && e.ChangedSetting == DefaultYawOffset)
-                Interlocked.Exchange(ref _yawDirty, 1);
-
-            if (e != null && e.ChangedSetting == AnimateWeapon)
-                Interlocked.Exchange(ref _animateDirty, 1);
-
-            Interlocked.Exchange(ref _settingsDirty, 1);
+            ConfigEntryBase entry = e == null ? null : e.ChangedSetting;
+#if PREVIEW_DIAGNOSTICS
+            if (entry == _diagnostics) return;
+#endif
+            int changes = (int)ChangeFor(entry);
+            int previous;
+            do
+            {
+                previous = _pendingChanges;
+            } while (Interlocked.CompareExchange(ref _pendingChanges, previous | changes, previous) != previous);
         }
 
         private void Update()
         {
-            if (Interlocked.Exchange(ref _languageDirty, 0) != 0)
+#if PREVIEW_DIAGNOSTICS
+            Report();
+#endif
+            PreviewChange changes = (PreviewChange)Interlocked.Exchange(ref _pendingChanges, 0);
+            if (changes == PreviewChange.None) return;
+#if PREVIEW_DIAGNOSTICS
+            _settings++;
+            if ((changes & PreviewChange.Context) != 0) _context++;
+#endif
+            if ((changes & PreviewChange.Language) != 0)
             {
                 string currentLang = Language != null ? Language.Value : Localization.LangEn;
                 if (!string.Equals(currentLang, _lastLanguage, StringComparison.Ordinal))
@@ -400,11 +457,7 @@ namespace LiveGearPreview
                 }
             }
 
-            bool applyYaw = Interlocked.Exchange(ref _yawDirty, 0) != 0;
-            bool applyAnimate = Interlocked.Exchange(ref _animateDirty, 0) != 0;
-
-            if (Interlocked.Exchange(ref _settingsDirty, 0) == 0 && !applyYaw && !applyAnimate)
-                return;
+            if (changes == PreviewChange.Language) return;
 
             for (int i = Controllers.Count - 1; i >= 0; i--)
             {
@@ -414,11 +467,7 @@ namespace LiveGearPreview
                     Controllers.RemoveAt(i);
                     continue;
                 }
-                if (applyAnimate)
-                    controller.ApplyAnimateLive();
-                controller.ApplySettingsLive();
-                if (applyYaw)
-                    controller.ApplyYawLive();
+                controller.ApplySettingsLive(changes);
             }
         }
 

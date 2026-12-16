@@ -73,7 +73,6 @@ namespace LiveGearPreview
         private InventoryController _subscribedEventController;
 
         private volatile bool _weaponDirty;
-        private volatile bool _weaponModsDirty;
         private int _modRefreshDelayFrames;
         private bool _forceWeaponRefresh;
         private int _weaponSwapGen;
@@ -98,6 +97,11 @@ namespace LiveGearPreview
         {
             _itemsPanel = panel;
             _equipmentTab = tab;
+        }
+
+        internal void BeforeEquipmentShow(InventoryEquipment equipment)
+        {
+            _layoutManager.BeforeEquipmentShow(equipment);
         }
 
         internal void ShowForGear(ItemsPanel panel, EquipmentTab tab, bool inRaid, bool isScavScreen)
@@ -132,18 +136,16 @@ namespace LiveGearPreview
                 return;
             }
 
-            if (Plugin.HideSilhouette.Value)
-                HideSilhouette();
-            else
-                RestoreSilhouette();
-
             if (!EnsureViewCreated())
+            {
+                RestoreAfterLoadFailure("Missing preview template");
                 return;
+            }
+            ApplySilhouetteSetting();
 
             _layoutManager.Attach(tab);
             _layoutManager.ApplyConfiguredLayout();
 
-            bool wasInactive = !_container.activeSelf;
             _container.SetActive(true);
             _modelView.gameObject.SetActive(true);
             if (_modelCamera != null)
@@ -161,6 +163,9 @@ namespace LiveGearPreview
 
             if (sameContext && (_modelView.LoadingComplete || _modelView.ModelPlayerPoser != null))
             {
+#if PREVIEW_DIAGNOSTICS
+                Plugin.Hits++;
+#endif
                 _loadedVisual = visual;
                 _loadedController = controller;
                 ApplyLiveTransformSettings();
@@ -168,25 +173,13 @@ namespace LiveGearPreview
                 SubscribeEquipmentEvents(equipment, controller);
 
                 Item desiredWeapon = ResolveDesiredWeapon();
-                string desiredHash = ComputeWeaponVisualSignature(desiredWeapon);
                 PlayerModelLoader existingLoader = ReflectionCache.GetPlayerModelLoader(_modelView);
                 bool missingPrefab = desiredWeapon != null && !(desiredWeapon is EmptyHands) &&
                     (existingLoader == null || existingLoader._weaponPrefab == null);
 
-                if (missingPrefab ||
-                    desiredWeapon != _displayedWeapon ||
-                    _weaponModsDirty ||
-                    !string.Equals(desiredHash, _displayedWeaponVisualHash, StringComparison.Ordinal))
-                {
-                    if (missingPrefab)
-                        _forceWeaponRefresh = true;
-                    _weaponDirty = true;
-                }
-                else
-                {
-                    _weaponDirty = false;
-                    _forceWeaponRefresh = false;
-                }
+                // Hidden views can miss child events. Compare the current signature once in LateUpdate.
+                if (missingPrefab) _forceWeaponRefresh = true;
+                _weaponDirty = true;
                 return;
             }
 
@@ -195,6 +188,7 @@ namespace LiveGearPreview
 
         internal void HideView()
         {
+            _layoutManager.FlushAutoSave();
             if (_modelCamera != null)
                 _modelCamera.enabled = false;
 
@@ -209,7 +203,6 @@ namespace LiveGearPreview
         {
             _weaponSwapGen++;
             _weaponDirty = false;
-            _weaponModsDirty = false;
             _modRefreshDelayFrames = 0;
             _forceWeaponRefresh = false;
             CancelPendingWeaponOps();
@@ -225,10 +218,10 @@ namespace LiveGearPreview
 
         internal void Cleanup()
         {
+            _layoutManager.FlushAutoSave();
             _loadGeneration++;
             _weaponSwapGen++;
             _weaponDirty = false;
-            _weaponModsDirty = false;
             _modRefreshDelayFrames = 0;
             _forceWeaponRefresh = false;
             CancelPendingWeaponOps();
@@ -260,11 +253,28 @@ namespace LiveGearPreview
                 _container.SetActive(false);
         }
 
-        internal void ApplySettingsLive()
+        internal void ApplySettingsLive(PreviewChange changes)
         {
             if (_equipmentTab == null || _itemsPanel == null)
                 return;
 
+            if ((changes & PreviewChange.Context) != 0)
+                RefreshContext();
+            else if (_container != null && _container.activeInHierarchy)
+            {
+                if ((changes & PreviewChange.Layout) != 0) _layoutManager.ApplyConfiguredLayout();
+                if ((changes & PreviewChange.Transform) != 0) ApplyLiveTransformSettings();
+                if ((changes & PreviewChange.Speed) != 0) ApplyRotationSpeed();
+                if ((changes & PreviewChange.Camera) != 0) ApplyWheelCameraSettings();
+                if ((changes & PreviewChange.Silhouette) != 0) ApplySilhouetteSetting();
+            }
+
+            if ((changes & PreviewChange.Animation) != 0) ApplyAnimateLive();
+            if ((changes & PreviewChange.Yaw) != 0) ApplyYawLive();
+        }
+
+        private void RefreshContext()
+        {
             if (!Plugin.Enabled.Value)
             {
                 HideView();
@@ -284,18 +294,15 @@ namespace LiveGearPreview
                 ReflectionCache.GetItemsPanelTab(_itemsPanel) == ItemsPanel.EItemsTab.Gear)
             {
                 ShowForGear(_itemsPanel, _equipmentTab, _lastInRaid, _lastIsScavScreen);
-                return;
             }
+        }
 
+        private void ApplySilhouetteSetting()
+        {
             if (Plugin.HideSilhouette.Value)
                 HideSilhouette();
             else
                 RestoreSilhouette();
-
-            _layoutManager.ApplyConfiguredLayout();
-            ApplyRotationSpeed();
-            ApplyWheelCameraSettings();
-            ApplyLiveTransformSettings();
         }
 
         internal void ApplyAnimateLive()
@@ -343,6 +350,7 @@ namespace LiveGearPreview
 
         private void LateUpdate()
         {
+            _layoutManager.UpdateAutoSave();
             if (_pendingBundleTask != null && _pendingBundleTask.IsCompleted)
             {
                 Task completedBundle = _pendingBundleTask;
@@ -419,9 +427,7 @@ namespace LiveGearPreview
             }
 
             _weaponDirty = false;
-            bool modsDirty = _weaponModsDirty;
             bool forceRefresh = _forceWeaponRefresh;
-            _weaponModsDirty = false;
             _forceWeaponRefresh = false;
 
             if (_loadedVisual == null || _loadedEquipment == null)
@@ -436,14 +442,20 @@ namespace LiveGearPreview
                 return;
             }
 
-            if (desiredWeapon == _displayedWeapon && !modsDirty && !forceRefresh)
-                return;
-
+#if PREVIEW_DIAGNOSTICS
+            Plugin.Syncs++;
+#endif
             SwapHeldWeapon(desiredWeapon);
+        }
+
+        private void OnDisable()
+        {
+            _layoutManager.FlushAutoSave();
         }
 
         private void OnDestroy()
         {
+            _layoutManager.ReleaseSnapshots();
             _weaponSwapGen++;
             CancelPendingWeaponOps();
             ReleaseHeldWeaponBundleToken();
@@ -570,7 +582,6 @@ namespace LiveGearPreview
             CancelPendingWeaponOps();
             ReleaseHeldWeaponBundleToken();
             _weaponDirty = false;
-            _weaponModsDirty = false;
             _forceWeaponRefresh = false;
             _displayedWeapon = null;
 
@@ -586,30 +597,45 @@ namespace LiveGearPreview
             InventoryController weaponResolveController = ResolveWeaponControllerForModelLoad(inRaid, controller, equipment);
             Vector3 position = GetConfiguredPosition();
 
-            Task showTask = _modelView.Show(
-                visual,
-                weaponResolveController,
-                delegate
+#if PREVIEW_DIAGNOSTICS
+            Plugin.Loads++;
+#endif
+            try
+            {
+                TaskScheduler mainThread = TaskScheduler.FromCurrentSynchronizationContext();
+                bool created = false;
+                Task showTask = _modelView.Show(visual, weaponResolveController, delegate
                 {
                     OnModelCreated(gen);
-                },
-                0f,
-                position,
-                Plugin.AnimateWeapon.Value
-            );
-            ObserveTaskExceptions(showTask);
+                    created = true;
+                }, 0f, position, Plugin.AnimateWeapon.Value);
+
+                // EFT may finish a cancelled Show successfully without invoking onCreated.
+                showTask.ContinueWith(delegate(Task completed)
+                {
+                    AggregateException error = completed.Exception;
+                    if (this == null || gen != _loadGeneration) return;
+                    if (error != null)
+                        RestoreAfterLoadFailure(error.GetBaseException().ToString());
+                    else if (completed.IsCanceled || !created || _modelView == null || _modelView.ModelPlayerPoser == null)
+                        RestoreAfterLoadFailure("Preview cancelled or missing model");
+                }, CancellationToken.None, TaskContinuationOptions.None, mainThread);
+            }
+            catch (Exception ex)
+            {
+                if (gen == _loadGeneration) RestoreAfterLoadFailure(ex.ToString());
+            }
         }
 
-        private static void ObserveTaskExceptions(Task task)
+        private void RestoreAfterLoadFailure(string reason)
         {
-            if (task == null) return;
-            task.ContinueWith(
-                delegate(Task t)
-                {
-                    if (t.Exception != null)
-                        Plugin.LogError("PlayerModelView.Show failed: " + t.Exception.Flatten().InnerException);
-                },
-                TaskContinuationOptions.OnlyOnFaulted);
+#if PREVIEW_DIAGNOSTICS
+            Plugin.Fallbacks++;
+#endif
+            Plugin.LogWarning("Restoring GEAR silhouette: " + reason);
+            HideView();
+            RestoreSilhouette();
+            Cleanup();
         }
 
         private void OnModelCreated(int generation)
@@ -1103,7 +1129,6 @@ namespace LiveGearPreview
             if (_container == null || !_container.activeInHierarchy)
                 return;
 
-            _weaponModsDirty = true;
             _modRefreshDelayFrames = 1;
             _weaponDirty = true;
         }
@@ -1118,7 +1143,6 @@ namespace LiveGearPreview
 
             if (args.Item == _displayedWeapon || IsChildOfItem(args.Item, _displayedWeapon))
             {
-                _weaponModsDirty = true;
                 if (_modRefreshDelayFrames < 1)
                     _modRefreshDelayFrames = 1;
                 _weaponDirty = true;
@@ -1148,7 +1172,6 @@ namespace LiveGearPreview
             PlayerModelView template = Plugin.GetPlayerModelViewTemplate(_itemsPanel);
             if (template == null)
             {
-                Plugin.LogWarning("Could not find PlayerModelView template for GEAR page.");
                 return false;
             }
 
