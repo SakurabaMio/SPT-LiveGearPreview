@@ -7,7 +7,7 @@ using UnityEngine;
 
 namespace LiveGearPreview
 {
-    internal sealed class LayoutEditorWindow
+    internal sealed partial class LayoutEditorWindow
     {
         private static readonly string[] ShortNames = new[]
         {
@@ -15,7 +15,7 @@ namespace LiveGearPreview
             "ArmorVest", "Dogtag", "Primary 1", "Primary 2", "Holster", "Scabbard", "Left Holster"
         };
 
-        private Rect _windowRect = new Rect(-1f, 80f, 415f, 640f);
+        private Rect _windowRect = new Rect(-1f, 80f, 420f, 670f);
         private EquipmentSlot _selectedSlot = EquipmentSlot.Headwear;
         private bool _mouseDragMode = true;
         private bool _snapToGrid = true;
@@ -44,8 +44,19 @@ namespace LiveGearPreview
 
         private static Texture2D _whiteTex;
         private Vector2 _scrollPos;
+        private readonly Dictionary<EquipmentSlot, Rect> _guiRects =
+            new Dictionary<EquipmentSlot, Rect>(SlotLayoutManager.OrderedSlots.Length);
+        private readonly Vector3[] _corners = new Vector3[4];
 
-        internal void OnGUI(SlotLayoutManager manager)
+        internal bool CapturesPointer()
+        {
+            Vector3 mouse = Input.mousePosition;
+            return _draggingControl || _mouseDragMode || _isDraggingSlot || _isResizingSlot ||
+                Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift) ||
+                _windowRect.Contains(new Vector2(mouse.x, Screen.height - mouse.y));
+        }
+
+        internal void OnGUI(SlotLayoutManager manager, GearModelController owner)
         {
             if (manager == null || !Plugin.EnableLayoutEditor.Value)
                 return;
@@ -70,6 +81,8 @@ namespace LiveGearPreview
                 if (_statusTimer <= 0f) _statusMessage = string.Empty;
             }
 
+            _owner = owner;
+            var previousControls = manager.Controls;
             HandleSlotCanvasOverlayAndMouse(manager);
 
             GUI.depth = -100;
@@ -77,8 +90,13 @@ namespace LiveGearPreview
             {
                 DrawWindowContents(manager);
                 GUI.DragWindow(new Rect(0f, 0f, _windowRect.width, 26f));
-            }, "Live Gear Preview - Slot Layout Editor");
+            }, "Live Gear Preview - Layout Editor");
 
+            if (previousControls != manager.Controls)
+            {
+                CancelDrag();
+                owner.RefreshControls();
+            }
             _windowRect.x = Mathf.Clamp(_windowRect.x, 0f, Mathf.Max(0f, Screen.width - _windowRect.width));
             _windowRect.y = Mathf.Clamp(_windowRect.y, 0f, Mathf.Max(0f, Screen.height - 60f));
         }
@@ -94,7 +112,8 @@ namespace LiveGearPreview
                 : null;
             float canvasScale = (rootCanvas != null && rootCanvas.scaleFactor > 0.01f) ? rootCanvas.scaleFactor : 1f;
 
-            Dictionary<EquipmentSlot, Rect> guiRects = new Dictionary<EquipmentSlot, Rect>(SlotLayoutManager.OrderedSlots.Length);
+            if (HandleControlMouse(manager, uiCam)) return;
+            _guiRects.Clear();
             for (int i = 0; i < SlotLayoutManager.OrderedSlots.Length; i++)
             {
                 EquipmentSlot slot = SlotLayoutManager.OrderedSlots[i];
@@ -105,11 +124,11 @@ namespace LiveGearPreview
                 if (rect == null) continue;
 
                 Rect r = GetGuiScreenRect(rect, uiCam);
-                guiRects[slot] = r;
+                _guiRects[slot] = r;
             }
 
             Rect selectedGuiRect;
-            if (guiRects.TryGetValue(_selectedSlot, out selectedGuiRect))
+            if (_selectedControl < 0 && _guiRects.TryGetValue(_selectedSlot, out selectedGuiRect))
             {
                 DrawOutline(selectedGuiRect, 2f, new Color(0.95f, 0.72f, 0.22f, 0.95f));
                 Rect handle = new Rect(selectedGuiRect.xMax - 12f, selectedGuiRect.yMax - 12f, 12f, 12f);
@@ -126,7 +145,7 @@ namespace LiveGearPreview
 
             if (e.type == EventType.MouseDown && e.button == 0 && !overEditorWindow && allowDrag)
             {
-                if (guiRects.TryGetValue(_selectedSlot, out selectedGuiRect))
+                if (_selectedControl < 0 && _guiRects.TryGetValue(_selectedSlot, out selectedGuiRect))
                 {
                     Rect resizeHit = new Rect(selectedGuiRect.xMax - 16f, selectedGuiRect.yMax - 16f, 20f, 20f);
                     if (resizeHit.Contains(mousePos))
@@ -149,20 +168,19 @@ namespace LiveGearPreview
                 {
                     EquipmentSlot slot = SlotLayoutManager.OrderedSlots[i];
                     Rect r;
-                    if (!guiRects.TryGetValue(slot, out r)) continue;
+                    if (!_guiRects.TryGetValue(slot, out r)) continue;
                     if (!r.Contains(mousePos)) continue;
-
-                    _selectedSlot = slot;
-                    SyncTextBuffers(manager.GetWorkingSlot(slot));
                     SlotRectData data = manager.GetWorkingSlot(slot);
-                    if (data != null)
-                    {
-                        _isDraggingSlot = true;
-                        _isResizingSlot = false;
-                        _dragStartMouseGui = mousePos;
-                        _dragStartX = data.X;
-                        _dragStartY = data.Y;
-                    }
+                    if (data == null || (data.Opacity == 0f && (_selectedControl >= 0 || slot != _selectedSlot))) continue;
+
+                    _selectedControl = -1;
+                    _selectedSlot = slot;
+                    SyncTextBuffers(data);
+                    _isDraggingSlot = true;
+                    _isResizingSlot = false;
+                    _dragStartMouseGui = mousePos;
+                    _dragStartX = data.X;
+                    _dragStartY = data.Y;
                     e.Use();
                     return;
                 }
@@ -239,6 +257,15 @@ namespace LiveGearPreview
             GUILayout.Space(4f);
             GUILayout.Label(manager.ActiveSave < 0 ? "Save a copy to Custom 1, 2 or 3" :
                 "Editing " + Plugin.CustomLayouts[manager.ActiveSave]);
+            manager.IncludeFrame = GUILayout.Toggle(manager.IncludeFrame, " Include camera, position, yaw and animation");
+            if (manager.IncludeFrame)
+            {
+                PreviewFrame view = manager.CaptureFrame();
+                GUILayout.Label(string.Format(CultureInfo.InvariantCulture,
+                    "Zoom {0:0.#}%   Pan ({1:0.00}, {2:0.00})   Yaw {3:0.#}°",
+                    view.Distance, view.Pan.x, view.Pan.y, view.Yaw));
+                if (_mouseDragMode) GUILayout.Label("Turn off Mouse Drag/Resize to adjust the camera.");
+            }
             GUILayout.BeginHorizontal();
             for (int i = 0; i < Plugin.CustomLayouts.Length; i++)
             {
@@ -303,7 +330,7 @@ namespace LiveGearPreview
                     }
 
                     EquipmentSlot slot = SlotLayoutManager.OrderedSlots[idx];
-                    bool selected = slot == _selectedSlot;
+                    bool selected = _selectedControl < 0 && slot == _selectedSlot;
                     Color oldBg = GUI.backgroundColor;
                     if (selected) GUI.backgroundColor = new Color(0.95f, 0.72f, 0.22f);
 
@@ -311,6 +338,7 @@ namespace LiveGearPreview
                         ? "Right Holster" : ShortNames[idx];
                     if (GUILayout.Button(label, GUILayout.Height(24f), GUILayout.Width(120f)))
                     {
+                        _selectedControl = -1;
                         _selectedSlot = slot;
                         SyncTextBuffers(manager.GetWorkingSlot(slot));
                     }
@@ -320,6 +348,13 @@ namespace LiveGearPreview
                 GUILayout.EndHorizontal();
             }
 
+            DrawControlButtons();
+            if (_selectedControl >= 0)
+            {
+                DrawControlFields(manager);
+                GUILayout.EndScrollView();
+                return;
+            }
             SlotRectData current = manager.GetWorkingSlot(_selectedSlot);
             if (current != null)
             {
@@ -356,7 +391,8 @@ namespace LiveGearPreview
                 if (GUILayout.Button("Reset", GUILayout.Width(60f)))
                 {
                     manager.ResetSingleSlotToVanilla(_selectedSlot);
-                    SyncTextBuffers(manager.GetWorkingSlot(_selectedSlot));
+                    current = manager.GetWorkingSlot(_selectedSlot);
+                    SyncTextBuffers(current);
                 }
                 GUILayout.EndHorizontal();
 
@@ -366,8 +402,9 @@ namespace LiveGearPreview
                 changed |= DrawFloatAxis("W", ref current.Width, ref _bufW, 40f, 450f);
                 changed |= DrawFloatAxis("H", ref current.Height, ref _bufH, 40f, 400f);
 
-                if (changed)
-                    manager.EditSlot(_selectedSlot);
+                bool opacityChanged = DrawFloatAxis("Opacity %", ref current.Opacity, ref _bufOpacity, 0f, 100f);
+                if (changed) manager.EditSlot(_selectedSlot);
+                else if (opacityChanged) manager.EditOpacity(_selectedSlot);
 
                 GUILayout.Space(4f);
                 GUILayout.BeginHorizontal();
@@ -415,12 +452,13 @@ namespace LiveGearPreview
         {
             bool changed = false;
             GUILayout.BeginHorizontal();
-            GUILayout.Label(label, GUILayout.Width(20f));
+            float labelWidth = _selectedControl >= 0 || label.Length > 1 ? 74f : 20f;
+            GUILayout.Label(label, GUILayout.Width(labelWidth));
 
-            float sliderVal = GUILayout.HorizontalSlider(value, min, max, GUILayout.Width(135f));
+            float sliderVal = GUILayout.HorizontalSlider(value, min, max, GUILayout.Width(155f - labelWidth));
             if (Mathf.Abs(sliderVal - value) > 0.05f)
             {
-                value = SnapVal(sliderVal);
+                value = Mathf.Clamp(SnapVal(sliderVal), min, max);
                 buffer = value.ToString("F0", CultureInfo.InvariantCulture);
                 changed = true;
             }
@@ -430,7 +468,7 @@ namespace LiveGearPreview
             {
                 buffer = edited;
                 float parsed;
-                if (float.TryParse(edited, NumberStyles.Float, CultureInfo.InvariantCulture, out parsed))
+                if (float.TryParse(edited, NumberStyles.Float, CultureInfo.InvariantCulture, out parsed) && !float.IsNaN(parsed) && !float.IsInfinity(parsed))
                 {
                     value = Mathf.Clamp(parsed, min, max);
                     changed = true;
@@ -448,6 +486,7 @@ namespace LiveGearPreview
 
         private void SyncTextBuffers(SlotRectData data)
         {
+            _editedControl = null;
             _editedData = data;
             _editFieldSlot = _selectedSlot.ToString();
             if (data == null) return;
@@ -455,6 +494,7 @@ namespace LiveGearPreview
             _bufY = data.Y.ToString("F0", CultureInfo.InvariantCulture);
             _bufW = data.Width.ToString("F0", CultureInfo.InvariantCulture);
             _bufH = data.Height.ToString("F0", CultureInfo.InvariantCulture);
+            _bufOpacity = data.Opacity.ToString("0.##", CultureInfo.InvariantCulture);
         }
 
         private float SnapVal(float v)
@@ -468,12 +508,11 @@ namespace LiveGearPreview
             _statusTimer = 5f;
         }
 
-        private static Rect GetGuiScreenRect(RectTransform rect, Camera uiCam)
+        private Rect GetGuiScreenRect(RectTransform rect, Camera uiCam)
         {
-            Vector3[] corners = new Vector3[4];
-            rect.GetWorldCorners(corners);
-            Vector2 bl = RectTransformUtility.WorldToScreenPoint(uiCam, corners[0]);
-            Vector2 tr = RectTransformUtility.WorldToScreenPoint(uiCam, corners[2]);
+            rect.GetWorldCorners(_corners);
+            Vector2 bl = RectTransformUtility.WorldToScreenPoint(uiCam, _corners[0]);
+            Vector2 tr = RectTransformUtility.WorldToScreenPoint(uiCam, _corners[2]);
             float x = Mathf.Min(bl.x, tr.x);
             float y = Screen.height - Mathf.Max(bl.y, tr.y);
             float w = Mathf.Abs(tr.x - bl.x);

@@ -8,8 +8,8 @@ using EFT.UI;
 using HarmonyLib;
 using UnityEngine;
 
-[assembly: System.Reflection.AssemblyVersion("1.4.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.4.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.5.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.5.0.0")]
 [assembly: System.Reflection.AssemblyTitle("Live Gear Preview")]
 [assembly: System.Reflection.AssemblyCompany("SakurabaMio")]
 
@@ -19,10 +19,11 @@ namespace LiveGearPreview
     internal enum PreviewChange
     {
         None = 0, Context = 1, Language = 2, Layout = 4, Transform = 8,
-        Yaw = 16, Animation = 32, Speed = 64, Camera = 128, Silhouette = 256
+        Yaw = 16, Animation = 32, Speed = 64, Camera = 128, Showcase = 512, Distance = 1024,
+        X = 2048, Y = 4096, Z = 8192, Memory = 16384, PresetBar = 32768
     }
 
-    [BepInPlugin(Id, "Live Gear Preview", "1.4.0")]
+    [BepInPlugin(Id, "Live Gear Preview", "1.5.0")]
     [BepInProcess("EscapeFromTarkov.exe")]
     public sealed class Plugin : BaseUnityPlugin
     {
@@ -44,13 +45,16 @@ namespace LiveGearPreview
         internal static ConfigEntry<bool> ShowInRaid;
         internal static ConfigEntry<bool> CacheInRaid;
         internal static ConfigEntry<bool> ShowInScavTransfer;
-        internal static ConfigEntry<bool> HideSilhouette;
         internal static ConfigEntry<bool> AnimateWeapon;
         internal static ConfigEntry<bool> EnableWheelCameraControl;
+        internal static ConfigEntry<float> CameraDistance;
         internal static ConfigEntry<bool> RememberRotation;
         internal static ConfigEntry<float> RotationSpeedMultiplier;
         internal static ConfigEntry<float> DefaultYawOffset;
-        internal static ConfigEntry<float> ModelScale;
+        internal static ConfigEntry<bool> SmoothZoom, RememberCamera, ShowEye;
+        internal static ConfigEntry<KeyboardShortcut> ShowcaseKey;
+        internal static ConfigEntry<bool> HoldShowcase;
+        internal static ConfigEntry<string> LastView;
         internal static ConfigEntry<float> PositionX;
         internal static ConfigEntry<float> PositionY;
         internal static ConfigEntry<float> PositionZ;
@@ -168,7 +172,7 @@ namespace LiveGearPreview
                 "装备槽位布局", "Equipment Slot Layout", "Макет слотов экипировки",
                 "选择横向环绕、竖向环绕、原版或编辑器保存的 Custom 1–3。重启后自动恢复所选布局。",
                 "Choose Horizontal, Vertical, Vanilla or Custom 1–3. Save custom layouts in the editor. The selected layout loads on startup.",
-                "Выберите горизонтальный, вертикальный, стандартный макет или Custom 1–3. Сохраните макет в редакторе для загрузки при запуске.");
+                "Выберите горизонтальный или вертикальный макет, стандартный макет игры или один из сохранённых макетов Custom 1–3. При следующем запуске загрузится выбранный макет.");
 
             VerticalWeaponFacing = BindSetting(
                 "General",
@@ -178,7 +182,7 @@ namespace LiveGearPreview
                 new AcceptableValueList<string>(FacingMuzzleUp, FacingMuzzleDown),
                 88,
                 "常规", "General", "Основные",
-                "竖向武器枪口朝向", "Vertical Weapon Orientation", "Ориентация верт. оружия",
+                "竖向武器枪口朝向", "Vertical Weapon Orientation", "Направление ствола в вертикальных слотах",
                 "在竖向武器槽位中调整枪口方向：Muzzle Up = 枪口朝上（默认）；Muzzle Down = 枪口朝下。",
                 "Choose weapon muzzle orientation for vertical weapon slots: Muzzle Up (default) or Muzzle Down.",
                 "Направление ствола в вертикальных слотах оружия: Muzzle Up = вверх (по умолчанию) или Muzzle Down = вниз.");
@@ -213,14 +217,14 @@ namespace LiveGearPreview
                 "Visibility",
                 "CacheInRaid",
                 true,
-                "Keep the 3D character preview cached while hidden between Tab presses during a raid (0 FPS impact when closed, freed automatically at raid end).",
+                "Cache the preview between inventory visits during a raid.",
                 null,
                 65,
                 "显示范围", "Visibility", "Видимость",
                 "战局内缓存角色预览", "Cache Preview During Raid", "Кэшировать модель в рейде",
-                "开启后同局内关闭背包仅隐藏模型而不销毁，战局后期重开背包也能秒开（战局结束时自动释放）；关闭则每次关背包立即释放。",
-                "Keep the 3D preview cached (hidden with 0 FPS cost) between Tab presses during a raid for instant reopen, releasing automatically at raid end.",
-                "Сохранять 3D-модель скрытой (0 нагрузки на FPS) при закрытии инвентаря в рейде для мгновенного открытия и выгружать по завершении рейда.");
+                "战局内关闭背包时缓存预览，加快下次打开的速度。战局结束时释放缓存。关闭此选项后，每次关闭背包都会释放预览。",
+                "Keep the preview in memory to reopen the inventory faster during a raid. Release it at raid end, or on every inventory close if disabled.",
+                "Сохранять модель в памяти для быстрого открытия инвентаря в рейде. Модель выгружается в конце рейда, а при отключённой настройке — при каждом закрытии инвентаря.");
 
             ShowInScavTransfer = BindSetting(
                 "Visibility",
@@ -235,19 +239,6 @@ namespace LiveGearPreview
                 "Show the Scav 3D character model on the post-raid Scav loot transfer screen.",
                 "Показывать 3D-модель Дикого на экране переноса добычи после рейда.");
 
-            HideSilhouette = BindSetting(
-                "Appearance",
-                "HideSilhouette",
-                true,
-                "Automatically hide the vanilla character_pmc silhouette image behind equipment slots while 3D preview is active.",
-                null,
-                50,
-                "外观与交互", "Appearance & Controls", "Внешний вид и управление",
-                "自动隐藏原版剪影", "Auto-Hide PMC Silhouette", "Скрывать силуэт ЧВК",
-                "显示 3D 模型时自动隐藏装备栏背后的 character_pmc 纯色人物剪影。",
-                "Automatically hide the vanilla character_pmc silhouette image behind equipment slots while 3D preview is active.",
-                "Автоматически скрывать стандартный силуэт character_pmc за слотами экипировки при активном 3D-превью.");
-
             AnimateWeapon = BindSetting(
                 "Appearance",
                 "AnimateWeapon",
@@ -258,34 +249,47 @@ namespace LiveGearPreview
                 "外观与交互", "Appearance & Controls", "Внешний вид и управление",
                 "播放角色检查动画", "Play Weapon Inspect Animations", "Анимации осмотра оружия",
                 "开启后角色持枪时会随机播放检视武器、换弹及手势动画；关闭时仅保持站立持枪和自然呼吸起伏（默认关闭）。",
-                "Play random weapon inspect, reload, and gesture animations. When off, the character keeps a calm breathing idle stance (default: off).",
-                "Проигрывать случайные анимации осмотра оружия, перезарядки и жестов. При выключении персонаж спокойно стоит с дыханием (по умолчанию: выкл).");
+                "Play random weapon inspections, reloads and gestures. When disabled, the character stands idle and breathes normally. Disabled by default.",
+                "Проигрывать случайные анимации осмотра оружия, перезарядки и жестов. Если настройка отключена, персонаж стоит с оружием в руках и спокойно дышит. По умолчанию отключено.");
 
             EnableWheelCameraControl = BindSetting(
                 "Appearance",
                 "EnableWheelCameraControl",
                 false,
-                "Use mouse wheel to zoom and middle-mouse drag to pan vertically on the GEAR screen (matching OVERALL).",
+                "Use mouse wheel to zoom and middle-mouse drag to pan horizontally and vertically on the GEAR screen (matching OVERALL).",
                 null,
                 42,
                 "外观与交互", "Appearance & Controls", "Внешний вид и управление",
                 "角色模型滚轮操作", "Mouse Wheel Camera Control", "Управление камерой колесом",
-                "开启后在 GEAR 页面滚动滚轮可放大/缩小角色模型，按住滚轮键（中键）上下拖动可上下平移镜头，与 OVERALL 界面一致（默认关闭）。",
-                "When enabled, scroll mouse wheel to zoom and middle-click drag to pan vertically on the GEAR tab, matching OVERALL (default: off).",
-                "При включении колесо мыши приближает/отдаляет модель, а перетаскивание средней кнопкой смещает камеру вверх и вниз как во вкладке ОБЩЕЕ (по умолчанию: выкл).");
+                "开启后在 GEAR 页面滚动滚轮可放大/缩小角色模型，按住滚轮键（中键）拖动可自由平移镜头，与 OVERALL 界面一致（默认关闭）。",
+                "On the GEAR tab, scroll to zoom or hold the middle mouse button and drag to pan, just like on the OVERALL tab. Disabled by default.",
+                "На вкладке «Снаряжение» вращайте колёсико мыши, чтобы изменить масштаб. Удерживайте среднюю кнопку мыши и перемещайте мышь, чтобы сдвинуть камеру. По умолчанию отключено.");
+
+            CameraDistance = BindSetting(
+                "Appearance",
+                "CameraDistance",
+                0f,
+                "Camera distance relative to the default view. Negative zooms in, positive zooms out.",
+                new AcceptableValueRange<float>(-100f, 100f),
+                41,
+                "外观与交互", "Appearance & Controls", "Внешний вид и управление",
+                "摄像机距离 (%)", "Camera Distance (%)", "Расстояние до камеры (%)",
+                "设置默认距离。负值拉近，正值拉远。双击角色空白处恢复构图。",
+                "Default distance. Negative zooms in, positive zooms out. Double-click the preview to reset.",
+                "Отрицательные значения приближают камеру, положительные — отдаляют. Дважды щёлкните левой кнопкой мыши по модели, чтобы сбросить вид.");
 
             RememberRotation = BindSetting(
                 "Appearance",
                 "RememberRotation",
                 true,
-                "Keep the character's dragged rotation angle across tab switches and weapon updates.",
+                "Keep the character facing the direction you chose when switching tabs or changing weapons.",
                 null,
                 40,
                 "外观与交互", "Appearance & Controls", "Внешний вид и управление",
                 "记住旋转角度", "Remember Rotation Angle", "Запоминать угол поворота",
                 "切换标签页或更换武器后保留拖拽旋转后的朝向角度。",
-                "Keep the character's dragged rotation angle across tab switches and weapon updates.",
-                "Сохранять повернутый мышью угол модели при переключении вкладок и смене оружия.");
+                "Keep the character facing the direction you chose when switching tabs or changing weapons.",
+                "Сохранять угол поворота модели при переключении вкладок и смене оружия.");
 
             RotationSpeedMultiplier = BindSetting(
                 "Appearance",
@@ -313,18 +317,42 @@ namespace LiveGearPreview
                 "Initial horizontal rotation offset (in degrees) when the character model loads.",
                 "Начальное горизонтальное смещение угла поворота модели (в градусах).");
 
-            ModelScale = BindSetting(
-                "Transform",
-                "ModelScale",
-                1.10f,
-                "Overall scale multiplier for the 3D character model on the GEAR page (default: 1.10).",
-                new AcceptableValueRange<float>(0.6f, 1.5f),
-                15,
-                "位置与缩放", "Transform", "Позиция и масштаб",
-                "模型缩放", "Model Scale", "Масштаб модели",
-                "GEAR 页面中 3D 角色模型的整体缩放比例（默认为 1.10）。",
-                "Overall scale multiplier for the 3D character model on the GEAR page (default: 1.10).",
-                "Общий масштаб 3D-модели персонажа на вкладке СНАРЯЖЕНИЕ (по умолчанию: 1.10).");
+            SmoothZoom = BindSetting("Appearance", "SmoothZoom", true, "Smooth wheel zoom.", null, 39,
+                "外观与交互", "Appearance & Controls", "Внешний вид и управление",
+                "平滑缩放", "Smooth Zoom", "Плавное масштабирование",
+                "滚轮缩放时平滑移动镜头。双击左键重置视角，双击中键仅重置镜头。",
+                "Smooth mouse wheel zoom. Double-click the left mouse button to reset the view or the middle button to reset only the camera.",
+                "Плавное масштабирование колёсиком мыши. Двойной щелчок левой кнопкой сбрасывает весь вид, а средней — только положение камеры.");
+            RememberCamera = BindSetting("Appearance", "RememberCamera", true, "Remember zoom and pan.", null, 38,
+                "外观与交互", "Appearance & Controls", "Внешний вид и управление",
+                "记住镜头距离和平移", "Remember Zoom and Pan", "Запоминать положение камеры",
+                "记住滚轮缩放与中键平移。载入带构图的布局时优先使用该构图。",
+                "Remember wheel zoom and pan. Loading a layout with its own framing takes priority.",
+                "Запоминать масштаб и смещение камеры. Если в макете сохранены настройки камеры, они имеют приоритет.");
+            LastView = Config.Bind("Appearance", "LastCameraView", "",
+                new ConfigDescription("Last camera offsets.", null, new ConfigurationManagerAttributes { Browsable = false }));
+            ShowcaseKey = BindSetting("Showcase", "ToggleSlots", KeyboardShortcut.Empty,
+                "Toggle equipment slots on the GEAR tab. Unbound by default.", null, 10,
+                "展示模式", "Showcase", "Режим просмотра",
+                "显示或隐藏装备槽", "Toggle Equipment Slots", "Скрыть или показать слоты",
+                "默认未绑定。设置快捷键后可在装备页面隐藏或显示槽位，离开页面时自动恢复。",
+                "Assign a shortcut to hide or show equipment slots on the GEAR tab. Leaving the tab restores them. Unbound by default.",
+                "По умолчанию клавиша не назначена. Назначьте клавишу, чтобы скрывать и показывать слоты на вкладке «Снаряжение». При выходе с вкладки их видимость восстанавливается.");
+            HoldShowcase = BindSetting("Showcase", "HoldShowcase", false, "Hold the shortcut to hide slots.", null, 11,
+                "展示模式", "Showcase", "Режим просмотра",
+                "按住快捷键隐藏", "Hold to Hide", "Скрывать при удержании",
+                "松开快捷键恢复槽位。眼睛按钮仍为点击切换。", "Release the key to restore slots. The eye still toggles with a click.",
+                "Отпустите клавишу, чтобы вернуть слоты. Щелчок по значку глаза по-прежнему переключает видимость слотов.");
+            ShowEye = BindSetting("Showcase", "ShowEye", false, "Show the eye button.", null, 9,
+                "展示模式", "Showcase", "Режим просмотра",
+                "显示眼睛按钮", "Show Eye Button", "Показывать значок глаза",
+                "点击眼睛按钮切换装备槽位显隐。", "Click the eye to hide or restore equipment slots.",
+                "Нажмите на глаз, чтобы скрыть или вернуть слоты.");
+            LayoutControl.Shown[LayoutControl.Eye] = ShowEye;
+            LayoutControl.Shown[LayoutControl.List] = BindControlSwitch("List", 8, "套装列表", "Preset List", "список комплектов");
+            LayoutControl.Shown[LayoutControl.Name] = BindControlSwitch("Name", 7, "套装名称", "Preset Name", "название комплекта");
+            LayoutControl.Shown[LayoutControl.Save] = BindControlSwitch("Save", 6, "套装保存按钮", "Preset Save Button", "кнопку сохранения комплекта");
+            LayoutControl.ReadLegacy(Config);
 
             PositionX = BindSetting(
                 "Transform",
@@ -333,7 +361,7 @@ namespace LiveGearPreview
                 "Horizontal offset relative to the center of the equipment panel (default: 0.20).",
                 new AcceptableValueRange<float>(-1.5f, 1.5f),
                 10,
-                "位置与缩放", "Transform", "Позиция и масштаб",
+                "角色模型位置调整", "Character Model Position", "Положение модели персонажа",
                 "水平偏移 X", "Horizontal Offset (X)", "Смещение по горизонтали (X)",
                 "3D 模型相对装备栏中心的水平偏移（默认为 0.20）。",
                 "Horizontal offset relative to the center of the equipment panel (default: 0.20).",
@@ -346,7 +374,7 @@ namespace LiveGearPreview
                 "Vertical offset relative to the equipment panel center (default: -1.30).",
                 new AcceptableValueRange<float>(-2.5f, 1.0f),
                 5,
-                "位置与缩放", "Transform", "Позиция и масштаб",
+                "角色模型位置调整", "Character Model Position", "Положение модели персонажа",
                 "垂直偏移 Y", "Vertical Offset (Y)", "Смещение по вертикали (Y)",
                 "3D 模型相对装备栏中心的垂直偏移（默认为 -1.30）。",
                 "Vertical offset relative to the equipment panel center (default: -1.30).",
@@ -356,27 +384,37 @@ namespace LiveGearPreview
                 "Transform",
                 "PositionZ",
                 5.00f,
-                "Depth distance from the preview camera (larger moves further back; default: 5.00).",
+                "Higher values move the model farther from the camera and make it appear smaller. The default is 5.00.",
                 new AcceptableValueRange<float>(2.0f, 10.0f),
                 0,
-                "位置与缩放", "Transform", "Позиция и масштаб",
+                "角色模型位置调整", "Character Model Position", "Положение модели персонажа",
                 "纵深偏移 Z", "Depth Offset (Z)", "Смещение по глубине (Z)",
                 "3D 模型相对预览相机的纵深距离（越大越靠后、视觉越小，默认为 5.00）。",
-                "Depth distance from the preview camera (larger moves further back; default: 5.00).",
-                "Дистанция до камеры предпросмотра (чем больше, тем дальше модель; по умолчанию: 5.00).");
+                "Higher values move the model farther from the camera and make it appear smaller. The default is 5.00.",
+                "Чем больше значение, тем дальше модель от камеры и тем меньше она выглядит. По умолчанию — 5,00.");
 
             EnableLayoutEditor = BindSetting(
                 "Layout Editor",
                 "EnableLayoutEditor",
                 false,
-                "Open the in-game GUI Slot Layout Editor when viewing the GEAR tab.",
+                "Open the Layout Editor on the GEAR tab.",
                 null,
                 -10,
                 "布局编辑器", "Layout Editor", "Редактор макета",
-                "打开槽位布局编辑器 (GUI)", "Open Slot Layout Editor (GUI)", "Открыть редактор слотов (GUI)",
-                "打开 GEAR 页面时显示悬浮 GUI 布局编辑器，支持拖拽调整装备槽位位置与尺寸并导出 JSON。",
-                "Show the floating GUI slot layout editor on the GEAR tab to drag, resize, and export slot coordinates as JSON.",
-                "Показать плавающий GUI-редактор макета на вкладке СНАРЯЖЕНИЕ для перемещения, изменения размера и экспорта координат слотов в JSON.");
+                "打开布局编辑器（GUI）", "Open Layout Editor (GUI)", "Открыть редактор макета (GUI)",
+                "在装备页面调整槽位和控件的位置、大小与不透明度，保存布局或导入导出 JSON。",
+                "Adjust the position, size and opacity of slots and controls on the GEAR tab. Save layouts or import and export JSON.",
+                "На вкладке «Снаряжение» настройте положение, размеры и непрозрачность слотов и элементов интерфейса. Макеты можно сохранять, импортировать и экспортировать в формате JSON.");
+        }
+
+        private ConfigEntry<bool> BindControlSwitch(string key, int order, string zh, string en, string ru)
+        {
+            return BindSetting("Preset Bar", "Show" + key, true, "Show " + en, null, order,
+                "展示模式", "Showcase", "Режим просмотра",
+                "显示" + zh, "Show " + en, "Показывать " + ru,
+                "位置、大小和不透明度可在布局编辑器中调整。",
+                "Adjust position, size and opacity in the Layout Editor.",
+                "Положение, размер и непрозрачность настраиваются в редакторе макета.");
         }
 
         private ConfigEntry<T> BindSetting<T>(
@@ -408,16 +446,22 @@ namespace LiveGearPreview
 
         private static PreviewChange ChangeFor(ConfigEntryBase entry)
         {
+            if (entry != null && entry.Definition.Section == "Preset Bar") return PreviewChange.PresetBar;
             if (entry == Language) return PreviewChange.Language;
             if (entry == LayoutMode || entry == VerticalWeaponFacing) return PreviewChange.Layout;
-            if (entry == PositionX || entry == PositionY || entry == PositionZ || entry == ModelScale)
-                return PreviewChange.Transform;
+            if (entry == PositionX) return PreviewChange.X | PreviewChange.Transform;
+            if (entry == PositionY) return PreviewChange.Y | PreviewChange.Transform;
+            if (entry == PositionZ) return PreviewChange.Z | PreviewChange.Transform | PreviewChange.Camera;
+            if (entry == CameraDistance) return PreviewChange.Distance | PreviewChange.Camera;
+            if (entry == RememberCamera) return PreviewChange.Memory;
+            if (entry == LastView) return PreviewChange.None;
+            if (entry == ShowEye ||
+                entry == ShowcaseKey || entry == HoldShowcase || entry == EnableLayoutEditor) return PreviewChange.Showcase;
             if (entry == DefaultYawOffset) return PreviewChange.Yaw;
             if (entry == AnimateWeapon) return PreviewChange.Animation;
             if (entry == RotationSpeedMultiplier) return PreviewChange.Speed;
-            if (entry == EnableWheelCameraControl) return PreviewChange.Camera;
-            if (entry == HideSilhouette) return PreviewChange.Silhouette;
-            if (entry == EnableLayoutEditor || entry == RememberRotation) return PreviewChange.None;
+            if (entry == EnableWheelCameraControl || entry == SmoothZoom) return PreviewChange.Camera;
+            if (entry == RememberRotation) return PreviewChange.None;
             return PreviewChange.Context;
         }
 
@@ -428,6 +472,7 @@ namespace LiveGearPreview
             if (entry == _diagnostics) return;
 #endif
             int changes = (int)ChangeFor(entry);
+            if (changes == 0) return;
             int previous;
             do
             {
@@ -442,6 +487,7 @@ namespace LiveGearPreview
 #endif
             PreviewChange changes = (PreviewChange)Interlocked.Exchange(ref _pendingChanges, 0);
             if (changes == PreviewChange.None) return;
+            if ((changes & PreviewChange.Memory) != 0 && !RememberCamera.Value) LastView.Value = string.Empty;
 #if PREVIEW_DIAGNOSTICS
             _settings++;
             if ((changes & PreviewChange.Context) != 0) _context++;

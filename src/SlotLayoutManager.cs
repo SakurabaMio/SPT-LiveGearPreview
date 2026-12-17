@@ -20,6 +20,7 @@ namespace LiveGearPreview
         internal float Y;
         internal float Width;
         internal float Height;
+        internal float Opacity = 100f;
         internal bool Visible = true;
         internal bool Rotated;
 
@@ -32,6 +33,7 @@ namespace LiveGearPreview
                 Y = Y,
                 Width = Width,
                 Height = Height,
+                Opacity = Opacity,
                 Visible = Visible,
                 Rotated = Rotated
             };
@@ -86,6 +88,35 @@ namespace LiveGearPreview
             internal Vector3 BackLocalScale;
             internal Vector2 VanillaCenter;
             internal Vector2 VanillaSize;
+            private CanvasGroup _opacityGroup;
+            private float _originalAlpha;
+            private bool _originalBlocksRaycasts;
+
+            internal void ApplyOpacity(float percent)
+            {
+                if (percent >= 100f)
+                {
+                    RestoreOpacity();
+                    return;
+                }
+                if (_opacityGroup == null)
+                {
+                    _opacityGroup = View.GetComponent<CanvasGroup>();
+                    if (_opacityGroup == null) _opacityGroup = View.gameObject.AddComponent<CanvasGroup>();
+                    _originalAlpha = _opacityGroup.alpha;
+                    _originalBlocksRaycasts = _opacityGroup.blocksRaycasts;
+                }
+                _opacityGroup.alpha = _originalAlpha * (percent * 0.01f);
+                _opacityGroup.blocksRaycasts = _originalBlocksRaycasts && percent > 0f;
+            }
+
+            internal void RestoreOpacity()
+            {
+                if (_opacityGroup == null) return;
+                _opacityGroup.alpha = _originalAlpha;
+                _opacityGroup.blocksRaycasts = _originalBlocksRaycasts;
+                _opacityGroup = null;
+            }
         }
 
         private sealed class BackImageSnapshot
@@ -200,6 +231,7 @@ namespace LiveGearPreview
             FlushAutoSave();
             foreach (OriginalSlotState state in _originals.Values)
             {
+                state.RestoreOpacity();
                 CustomSlotIds.Remove(state.ViewId);
                 RotatedSlotIds.Remove(state.ViewId);
                 BackSnapshots.Remove(state.ViewId);
@@ -371,6 +403,15 @@ namespace LiveGearPreview
             _layoutDirty = false;
         }
 
+        internal void EditOpacity(EquipmentSlot slot)
+        {
+            OriginalSlotState orig;
+            if (!_originals.TryGetValue(slot, out orig) || orig.View == null) return;
+            orig.ApplyOpacity(_working[slot].Opacity);
+            _isCustomApplied = true;
+            ScheduleAutoSave();
+        }
+
         internal void ApplySlot(EquipmentSlot slot)
         {
             OriginalSlotState orig;
@@ -400,6 +441,7 @@ namespace LiveGearPreview
             if (orig.View.SlotBackImage != null)
                 orig.View.SlotBackImage.preserveAspect = true;
 
+            orig.ApplyOpacity(data.Opacity);
             if (orig.View.gameObject.activeSelf != data.Visible)
                 orig.View.gameObject.SetActive(data.Visible);
 
@@ -538,6 +580,7 @@ namespace LiveGearPreview
                 if (orig.View.SlotBackImage != null)
                     orig.View.SlotBackImage.preserveAspect = orig.OrigPreserveAspect;
 
+                orig.RestoreOpacity();
                 SetSlotViewState(orig.View, false, false);
                 ApplyBackImageTransform(orig.View, false, false);
                 ApplyItemViewRotation(orig.View, false);
@@ -573,6 +616,11 @@ namespace LiveGearPreview
             _isCustomApplied = false;
             _layoutDirty = false;
             _appliedLayoutMode = Plugin.LayoutVanilla;
+            if (resetWorkingData)
+            {
+                Controls = LayoutControl.Read(null);
+                SetFrame(null);
+            }
         }
 
         internal void ApplyConfiguredLayout()
@@ -733,6 +781,8 @@ namespace LiveGearPreview
             else
                 _working.Remove(LeftHolster);
             ApplyWorkingLayout();
+            Controls = LayoutControl.Read(null);
+            SetFrame(null);
             _appliedLayoutMode = verticalWeapons ? Plugin.LayoutPerimeterVertical : Plugin.LayoutPerimeterHorizontal;
         }
 
@@ -789,12 +839,12 @@ namespace LiveGearPreview
             StringBuilder sb = new StringBuilder(1024);
             sb.AppendLine("{");
             sb.AppendFormat(inv, "  \"tabRefSize\": {{ \"w\": {0:F0}, \"h\": {1:F0} }},\n", _tabRefSize.x, _tabRefSize.y);
-            sb.AppendFormat(inv, "  \"model\": {{ \"scale\": {0:F2}, \"x\": {1:F2}, \"y\": {2:F2}, \"z\": {3:F2}, \"yawOffset\": {4:F1} }},\n",
-                Plugin.ModelScale.Value,
-                Plugin.PositionX.Value,
-                Plugin.PositionY.Value,
-                Plugin.PositionZ.Value,
-                Plugin.DefaultYawOffset.Value);
+            sb.Append("  \"controls\": ").Append(LayoutControl.Write(Controls).ToString(Formatting.None)).AppendLine(",");
+            if (IncludeFrame)
+            {
+                sb.AppendLine("  \"includeFrame\": true,");
+                sb.Append("  \"model\": ").Append(CaptureFrame().ToJson().ToString(Formatting.None)).AppendLine(",");
+            }
             sb.AppendLine("  \"slots\": {");
 
             int written = 0;
@@ -807,14 +857,15 @@ namespace LiveGearPreview
 
                 if (written > 0) sb.AppendLine(",");
                 sb.AppendFormat(inv,
-                    "    \"{0}\": {{ \"x\": {1:F1}, \"y\": {2:F1}, \"w\": {3:F1}, \"h\": {4:F1}, \"visible\": {5}, \"rotated\": {6} }}",
+                    "    \"{0}\": {{ \"x\": {1:F1}, \"y\": {2:F1}, \"w\": {3:F1}, \"h\": {4:F1}, \"visible\": {5}, \"rotated\": {6}, \"opacity\": {7:R} }}",
                     slot == LeftHolster ? LeftHolsterName : slot.ToString(),
                     data.X,
                     data.Y,
                     data.Width,
                     data.Height,
                     data.Visible ? "true" : "false",
-                    data.Rotated ? "true" : "false");
+                    data.Rotated ? "true" : "false",
+                    data.Opacity);
                 written++;
             }
 
@@ -825,16 +876,38 @@ namespace LiveGearPreview
         }
 
         internal int ActiveSave { get { return Array.IndexOf(Plugin.CustomLayouts, _appliedLayoutMode); } }
+        internal Func<PreviewFrame> CaptureFrame;
+        internal Action<PreviewFrame?> FrameLoaded;
+        internal Action<PreviewFrame?> FrameSaved;
+        internal LayoutControl[] Controls = LayoutControl.Read(null);
+        internal bool IncludeFrame;
         internal bool AutoSave;
         internal string SaveError;
         private float _saveAt;
         private static readonly int[] Revisions = new int[Plugin.CustomLayouts.Length];
         private int _revision;
 
+        internal void FrameEdited()
+        {
+            if (IncludeFrame && AutoSave && Plugin.EnableLayoutEditor.Value && ActiveSave >= 0)
+                _saveAt = Time.realtimeSinceStartup + 0.8f;
+        }
+
+        private void SetFrame(PreviewFrame? frame)
+        {
+            IncludeFrame = frame.HasValue;
+            FrameLoaded(frame);
+        }
+
         internal void EditSlot(EquipmentSlot slot)
         {
             ApplySlot(slot);
             _isCustomApplied = true;
+            ScheduleAutoSave();
+        }
+
+        internal void ScheduleAutoSave()
+        {
             if (AutoSave && ActiveSave >= 0) _saveAt = Time.realtimeSinceStartup + 0.8f;
         }
 
@@ -884,7 +957,7 @@ namespace LiveGearPreview
                             SlotRectData left = ReadSlot(old, LeftHolster);
                             layout["slots"][LeftHolsterName] = JObject.FromObject(new {
                                 x = left.X, y = left.Y, w = left.Width, h = left.Height,
-                                visible = left.Visible, rotated = left.Rotated });
+                                visible = left.Visible, rotated = left.Rotated, opacity = left.Opacity });
                         }
                     }
                     catch (JsonException) { /* Replacing an invalid file keeps its backup. */ }
@@ -895,6 +968,7 @@ namespace LiveGearPreview
                 else File.Move(temp, path);
                 Revisions[index]++;
                 SelectSave(index);
+                FrameSaved(IncludeFrame ? (PreviewFrame?)CaptureFrame() : null);
                 if (select) Plugin.LayoutMode.Value = Plugin.CustomLayouts[index];
                 return true;
             }
@@ -926,7 +1000,7 @@ namespace LiveGearPreview
             }
         }
 
-        private static float Number(JObject obj, string key)
+        internal static float Number(JObject obj, string key)
         {
             JToken token = obj[key];
             if (token == null || (token.Type != JTokenType.Integer && token.Type != JTokenType.Float))
@@ -956,6 +1030,7 @@ namespace LiveGearPreview
             SlotRectData result = new SlotRectData {
                 Slot = slot, X = Number(data, "x") * sx, Y = Number(data, "y") * sy,
                 Width = Number(data, "w") * sx, Height = Number(data, "h") * sy,
+                Opacity = data["opacity"] == null ? 100f : Mathf.Clamp(Number(data, "opacity"), 0f, 100f),
                 Visible = (bool)data["visible"], Rotated = (bool?)data["rotated"] ?? false
             };
             if (result.Width < 1 || result.Height < 1 || result.Width > 4096 || result.Height > 4096 ||
@@ -982,21 +1057,19 @@ namespace LiveGearPreview
         private void ApplyDocument(JObject document, bool importModel)
         {
             var parsed = ParseSlots(document);
+            var controls = LayoutControl.Read(document["controls"]);
             JObject model = document["model"] as JObject;
-            if (importModel && model != null)
-            {
-                float scale = Number(model, "scale"), x = Number(model, "x"), y = Number(model, "y"), z = Number(model, "z");
-                float yaw = model["yawOffset"] == null ? Plugin.DefaultYawOffset.Value : Number(model, "yawOffset");
-                Plugin.ModelScale.Value = scale;
-                Plugin.PositionX.Value = x;
-                Plugin.PositionY.Value = y;
-                Plugin.PositionZ.Value = z;
-                Plugin.DefaultYawOffset.Value = yaw;
-            }
+            // v1.4 always exported a model block, even when saving slots only.
+            bool include = (bool?)document["includeFrame"] ?? false;
+            if (include && model == null) throw new JsonException("Missing camera settings");
+            PreviewFrame? frame = model != null && (include || importModel)
+                ? (PreviewFrame?)PreviewFrame.FromJson(model) : null;
+            Controls = controls;
             foreach (var pair in parsed) _working[pair.Key] = pair.Value;
             if (_originals.ContainsKey(LeftHolster) && !parsed.ContainsKey(LeftHolster))
                 SetLeftHolsterPreset(_working[EquipmentSlot.FirstPrimaryWeapon].Rotated);
             ApplyWorkingLayout();
+            SetFrame(frame);
         }
 
         internal bool ImportJson(string json)

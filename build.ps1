@@ -57,6 +57,11 @@ $sources = @(
     (Join-Path $PSScriptRoot 'src\SlotLayoutManager.cs'),
     (Join-Path $PSScriptRoot 'src\LayoutEditorWindow.cs'),
     (Join-Path $PSScriptRoot 'src\GearModelController.cs'),
+    (Join-Path $PSScriptRoot 'src\PreviewCamera.cs'),
+    (Join-Path $PSScriptRoot 'src\Showcase.cs'),
+    (Join-Path $PSScriptRoot 'src\PresetBar.cs'),
+    (Join-Path $PSScriptRoot 'src\LayoutControl.cs'),
+    (Join-Path $PSScriptRoot 'src\ControlEditor.cs'),
     (Join-Path $PSScriptRoot 'src\Patches.cs'),
     (Join-Path $PSScriptRoot 'src\Plugin.cs')
 )

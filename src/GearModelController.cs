@@ -20,7 +20,7 @@ using UnityEngine.UI;
 
 namespace LiveGearPreview
 {
-    internal sealed class GearModelController : MonoBehaviour
+    internal sealed partial class GearModelController : MonoBehaviour
     {
         private static readonly EquipmentSlot[] WeaponSlots = new[]
         {
@@ -31,7 +31,7 @@ namespace LiveGearPreview
         };
 
         private const float ZoomStep = 0.12f;
-        private const float ZoomMinOffsetFromDefault = -1.5f;
+        private const float ZoomOutRange = 1.5f;
         private const float ZoomMinGapToModel = 0.45f;
         private const float PanScaleBase = 0.6048f;
         private const float PanRange = 1.2f;
@@ -49,6 +49,7 @@ namespace LiveGearPreview
         private ScrollTrigger _scrollTrigger;
         private Camera _modelCamera;
         private CameraImage _cameraImage;
+        private RectTransform _previewSurface;
         private Vector3 _defaultCameraLocalPos;
         private float _defaultCameraNearClip = 0.01f;
         private bool _hasCameraDefaults;
@@ -83,8 +84,6 @@ namespace LiveGearPreview
         private Item _pendingWeaponItem;
         private int _pendingWeaponGen;
 
-        private bool _hasSavedYaw;
-        private float _savedYaw = 180f;
         private bool _lastIsScavScreen;
         private bool _lastInRaid;
         private readonly SlotLayoutManager _layoutManager = new SlotLayoutManager();
@@ -97,10 +96,14 @@ namespace LiveGearPreview
         {
             _itemsPanel = panel;
             _equipmentTab = tab;
+            _layoutManager.CaptureFrame = delegate { return _frame; };
+            _layoutManager.FrameLoaded = LoadFrame;
+            _layoutManager.FrameSaved = OnFrameSaved;
         }
 
         internal void BeforeEquipmentShow(InventoryEquipment equipment)
         {
+            RestoreSlots();
             _layoutManager.BeforeEquipmentShow(equipment);
         }
 
@@ -120,7 +123,6 @@ namespace LiveGearPreview
                     Cleanup();
                 else
                     HideView();
-                RestoreSilhouette();
                 _layoutManager.RestoreVanilla(false);
                 return;
             }
@@ -131,7 +133,6 @@ namespace LiveGearPreview
             if (profile == null || equipment == null)
             {
                 HideView();
-                RestoreSilhouette();
                 _layoutManager.RestoreVanilla(false);
                 return;
             }
@@ -141,17 +142,31 @@ namespace LiveGearPreview
                 RestoreAfterLoadFailure("Missing preview template");
                 return;
             }
-            ApplySilhouetteSetting();
+            HideSilhouette();
 
+            RestoreSlots();
             _layoutManager.Attach(tab);
             _layoutManager.ApplyConfiguredLayout();
 
+            if (!_viewInitialized) LoadFrame(null);
+            if (!Plugin.RememberCamera.Value)
+            {
+                _frame.Pan = _baseline.Pan;
+                _frame.Distance = _baseline.Distance;
+            }
+            if (!Plugin.RememberRotation.Value)
+            {
+                _frame.Yaw = _baseline.Yaw;
+                ApplyYawLive();
+            }
             _container.SetActive(true);
+            RefreshControls();
             _modelView.gameObject.SetActive(true);
             if (_modelCamera != null)
                 _modelCamera.enabled = true;
             ApplyRotationSpeed();
             ApplyWheelCameraSettings();
+            ExpandPreviewRight();
 
             PlayerVisualRepresentation visual = CreateVisual(profile, equipment);
             bool sameContext =
@@ -188,6 +203,7 @@ namespace LiveGearPreview
 
         internal void HideView()
         {
+            EndPreviewInput();
             _layoutManager.FlushAutoSave();
             if (_modelCamera != null)
                 _modelCamera.enabled = false;
@@ -195,8 +211,7 @@ namespace LiveGearPreview
             if (_container != null && _container.activeSelf)
                 _container.SetActive(false);
 
-            if (!Plugin.Enabled.Value || !Plugin.HideSilhouette.Value)
-                RestoreSilhouette();
+            RestoreSilhouette();
         }
 
         internal void SuspendForClose()
@@ -218,6 +233,8 @@ namespace LiveGearPreview
 
         internal void Cleanup()
         {
+            EndPreviewInput();
+            RestoreSilhouette();
             _layoutManager.FlushAutoSave();
             _loadGeneration++;
             _weaponSwapGen++;
@@ -258,15 +275,22 @@ namespace LiveGearPreview
             if (_equipmentTab == null || _itemsPanel == null)
                 return;
 
+            if (_viewInitialized) ApplyFrameChanges(changes);
             if ((changes & PreviewChange.Context) != 0)
                 RefreshContext();
             else if (_container != null && _container.activeInHierarchy)
             {
-                if ((changes & PreviewChange.Layout) != 0) _layoutManager.ApplyConfiguredLayout();
+                if ((changes & (PreviewChange.Layout | PreviewChange.Showcase)) != 0)
+                {
+                    _editorWindow.CancelDrag();
+                    RestoreSlots();
+                    if ((changes & PreviewChange.Layout) != 0) _layoutManager.ApplyConfiguredLayout();
+                }
+                if ((changes & (PreviewChange.Layout | PreviewChange.Showcase | PreviewChange.PresetBar)) != 0)
+                    RefreshControls();
                 if ((changes & PreviewChange.Transform) != 0) ApplyLiveTransformSettings();
                 if ((changes & PreviewChange.Speed) != 0) ApplyRotationSpeed();
                 if ((changes & PreviewChange.Camera) != 0) ApplyWheelCameraSettings();
-                if ((changes & PreviewChange.Silhouette) != 0) ApplySilhouetteSetting();
             }
 
             if ((changes & PreviewChange.Animation) != 0) ApplyAnimateLive();
@@ -278,7 +302,6 @@ namespace LiveGearPreview
             if (!Plugin.Enabled.Value)
             {
                 HideView();
-                RestoreSilhouette();
                 _layoutManager.RestoreVanilla(false);
                 return;
             }
@@ -297,20 +320,12 @@ namespace LiveGearPreview
             }
         }
 
-        private void ApplySilhouetteSetting()
-        {
-            if (Plugin.HideSilhouette.Value)
-                HideSilhouette();
-            else
-                RestoreSilhouette();
-        }
-
         internal void ApplyAnimateLive()
         {
             if (_modelView == null || _modelView.ModelPlayerPoser == null)
                 return;
 
-            bool animate = Plugin.AnimateWeapon.Value;
+            bool animate = _frame.Animate;
             MenuPlayerPoser poser = _modelView.ModelPlayerPoser;
             ReflectionCache.SetMenuPlayerPoserAnimate(poser, animate);
 
@@ -332,25 +347,28 @@ namespace LiveGearPreview
         {
             if (_rotator == null || _modelView == null || _modelView.ModelPlayerPoser == null)
                 return;
-            _rotator.SetRotation(180f + Plugin.DefaultYawOffset.Value);
-            _savedYaw = _rotator.CurrentYaw;
-            _hasSavedYaw = true;
+            _rotator.SetRotation(180f + _frame.Yaw);
         }
 
         private void OnGUI()
         {
-            if (!Plugin.EnableLayoutEditor.Value || _equipmentTab == null || !_equipmentTab.gameObject.activeInHierarchy)
+            if (!Plugin.EnableLayoutEditor.Value || !_previewInputActive || _equipmentTab == null || !_equipmentTab.gameObject.activeInHierarchy)
                 return;
 
             if (_itemsPanel != null && ReflectionCache.GetItemsPanelTab(_itemsPanel) != ItemsPanel.EItemsTab.Gear)
                 return;
 
-            _editorWindow.OnGUI(_layoutManager);
+            _editorWindow.OnGUI(_layoutManager, this);
         }
 
         private void LateUpdate()
         {
             _layoutManager.UpdateAutoSave();
+            if (_previewInputActive)
+            {
+                TickCamera();
+                TickShowcase();
+            }
             if (_pendingBundleTask != null && _pendingBundleTask.IsCompleted)
             {
                 Task completedBundle = _pendingBundleTask;
@@ -450,11 +468,14 @@ namespace LiveGearPreview
 
         private void OnDisable()
         {
+            EndPreviewInput();
             _layoutManager.FlushAutoSave();
         }
 
         private void OnDestroy()
         {
+            EndPreviewInput();
+            if (_eye != null) Destroy(_eye.gameObject);
             _layoutManager.ReleaseSnapshots();
             _weaponSwapGen++;
             CancelPendingWeaponOps();
@@ -608,7 +629,7 @@ namespace LiveGearPreview
                 {
                     OnModelCreated(gen);
                     created = true;
-                }, 0f, position, Plugin.AnimateWeapon.Value);
+                }, 0f, position, _frame.Animate);
 
                 // EFT may finish a cancelled Show successfully without invoking onCreated.
                 showTask.ContinueWith(delegate(Task completed)
@@ -634,7 +655,6 @@ namespace LiveGearPreview
 #endif
             Plugin.LogWarning("Restoring GEAR silhouette: " + reason);
             HideView();
-            RestoreSilhouette();
             Cleanup();
         }
 
@@ -648,16 +668,7 @@ namespace LiveGearPreview
                 return;
 
             _rotator.Init(poser.transform);
-            if (Plugin.RememberRotation.Value && _hasSavedYaw)
-            {
-                _rotator.SetRotation(_savedYaw);
-            }
-            else
-            {
-                float initialYaw = 180f + Plugin.DefaultYawOffset.Value;
-                _rotator.SetRotation(initialYaw);
-                _savedYaw = _rotator.CurrentYaw;
-            }
+            ApplyYawLive();
 
             ApplyLiveTransformSettings();
             ApplyWheelCameraSettings();
@@ -674,7 +685,7 @@ namespace LiveGearPreview
                 _forceWeaponRefresh = true;
             }
 
-            ReflectionCache.SetMenuPlayerPoserAnimate(poser, Plugin.AnimateWeapon.Value);
+            ReflectionCache.SetMenuPlayerPoserAnimate(poser, _frame.Animate);
             EnsureAnimatorsKeepState();
             SubscribeEquipmentEvents(_loadedEquipment, _loadedController);
             _weaponDirty = true;
@@ -896,14 +907,13 @@ namespace LiveGearPreview
             if (bodyAnim != null)
                 bodyAnim.Rebind();
 
-            float yaw = _rotator != null ? _rotator.CurrentYaw : _savedYaw;
             AttachWeaponToLoader(
                 loader,
                 poser,
                 weapon,
                 preloadedGo,
                 0.2f,
-                Plugin.AnimateWeapon.Value,
+                _frame.Animate,
                 LayersMaskController.WeaponPreview);
 
             DependencyGraph<IEasyBundle>.Token oldToken = _heldWeaponBundleToken;
@@ -914,8 +924,7 @@ namespace LiveGearPreview
             if (_rotator != null)
             {
                 _rotator.Init(poser.transform);
-                _rotator.SetRotation(yaw);
-                _savedYaw = _rotator.CurrentYaw;
+                ApplyYawLive();
             }
 
             _displayedWeapon = weapon;
@@ -1157,7 +1166,8 @@ namespace LiveGearPreview
             while (current != null && guard++ < 16)
             {
                 if (current == root) return true;
-                ItemAddress parent = current.Parent;
+                // Removal events can arrive after detachment, when Item.Parent throws.
+                ItemAddress parent = current.CurrentAddress;
                 if (parent == null || parent.Container == null) break;
                 current = parent.Container.ParentItem;
             }
@@ -1225,6 +1235,7 @@ namespace LiveGearPreview
             _rotator = _container.GetComponent<XCoordRotation>();
             ApplyRotationSpeed();
 
+            _container.AddComponent<PreviewClick>().Owner = this;
             _dragTrigger = _container.GetComponent<DragTrigger>();
             _dragTrigger.onDrag += OnDragModel;
 
@@ -1261,6 +1272,7 @@ namespace LiveGearPreview
                 ApplyWheelCameraSettings();
             }
 
+            _previewSurface = null;
             CameraImage existingCamImg = modelGo.GetComponentInChildren<CameraImage>(true);
             if (existingCamImg != null)
             {
@@ -1277,6 +1289,12 @@ namespace LiveGearPreview
                 rawRect.pivot = new Vector2(0.5f, 0.5f);
                 rawRect.offsetMin = Vector2.zero;
                 rawRect.offsetMax = Vector2.zero;
+                if (_silhouetteImage != null && containerRect.parent == _equipmentTab.transform &&
+                    containerRect.anchorMin.x == 0f && containerRect.anchorMax.x == 0f && containerRect.pivot.x == 0f)
+                {
+                    _previewSurface = rawRect;
+                    ExpandPreviewRight();
+                }
 
                 RawImage rawImg = rawGo.GetComponent<RawImage>();
                 rawImg.raycastTarget = false;
@@ -1309,15 +1327,15 @@ namespace LiveGearPreview
 
         private void OnDragModel(PointerEventData pointerData)
         {
-            if (pointerData == null || _modelView == null || !_modelView.LoadingComplete)
+            if (pointerData == null || !CanControlPreview())
                 return;
 
             if (pointerData.button == PointerEventData.InputButton.Left)
             {
                 if (_rotator == null) return;
                 _rotator.Rotate(pointerData.delta.x);
-                _savedYaw = _rotator.CurrentYaw;
-                _hasSavedYaw = true;
+                _frame.Yaw = Mathf.DeltaAngle(180f, _rotator.CurrentYaw);
+                _layoutManager.FrameEdited();
                 return;
             }
 
@@ -1327,14 +1345,14 @@ namespace LiveGearPreview
             {
                 Transform camTransform = _modelCamera.transform;
                 Vector3 localPos = camTransform.localPosition;
-                float dist = Mathf.Max(ZoomMinGapToModel, Mathf.Abs(Plugin.PositionZ.Value - localPos.z));
+                float dist = Mathf.Max(ZoomMinGapToModel, Mathf.Abs(_frame.Position.z - localPos.z));
                 float scale = (PanScaleBase / Mathf.Max(1, Screen.height)) * dist;
-                camTransform.position += camTransform.up * (pointerData.delta.y * scale * -1f);
-
-                localPos = camTransform.localPosition;
-                float baseY = _hasCameraDefaults ? _defaultCameraLocalPos.y : 0f;
-                localPos.y = Mathf.Clamp(localPos.y, baseY - PanRange, baseY + PanRange);
+                _frame.Pan.x = Mathf.Clamp(_frame.Pan.x - pointerData.delta.x * scale, -PanRange, PanRange);
+                _frame.Pan.y = Mathf.Clamp(_frame.Pan.y - pointerData.delta.y * scale, -PanRange, PanRange);
+                localPos.x = _defaultCameraLocalPos.x + _frame.Pan.x;
+                localPos.y = _defaultCameraLocalPos.y + _frame.Pan.y;
                 camTransform.localPosition = localPos;
+                CameraEdited();
             }
         }
 
@@ -1342,34 +1360,71 @@ namespace LiveGearPreview
         {
             if (pointerData == null || !Plugin.EnableWheelCameraControl.Value)
                 return;
-            if (_modelCamera == null || _modelView == null || !_modelView.LoadingComplete)
+            if (_modelCamera == null || !CanControlPreview())
                 return;
 
-            Transform camTransform = _modelCamera.transform;
-            camTransform.position += camTransform.forward * (pointerData.scrollDelta.y * ZoomStep);
+            // Accumulate from the target, even while the camera is still moving.
+            float offset = CameraOffset() + pointerData.scrollDelta.y * ZoomStep;
+            float range = offset > 0f ? ZoomInRange() : ZoomOutRange;
+            _frame.Distance = Mathf.Clamp(-100f * offset / range, -100f, 100f);
+            if (Plugin.SmoothZoom.Value) _zoomMoving = true;
+            else ApplyWheelCameraSettings();
+            CameraEdited();
+        }
 
-            Vector3 localPos = camTransform.localPosition;
-            float baseZ = _hasCameraDefaults ? _defaultCameraLocalPos.z : 0f;
-            float minZ = baseZ + ZoomMinOffsetFromDefault;
-            float maxZ = Mathf.Max(baseZ + 0.5f, Plugin.PositionZ.Value - ZoomMinGapToModel);
-            localPos.z = Mathf.Clamp(localPos.z, minZ, maxZ);
-            camTransform.localPosition = localPos;
+        private float ZoomInRange()
+        {
+            return Mathf.Max(0.5f, _frame.Position.z - ZoomMinGapToModel - _defaultCameraLocalPos.z);
+        }
+
+        private float CameraOffset()
+        {
+            float distance = _frame.Distance;
+            return -distance * 0.01f * (distance < 0f ? ZoomInRange() : ZoomOutRange);
         }
 
         private void ApplyWheelCameraSettings()
         {
-            if (_modelCamera == null)
+            if (_modelCamera == null || !_hasCameraDefaults)
                 return;
 
-            if (Plugin.EnableWheelCameraControl.Value)
+            bool wheel = Plugin.EnableWheelCameraControl.Value;
+            _zoomMoving = false;
+            Vector3 position = _defaultCameraLocalPos;
+            position.x += _frame.Pan.x;
+            position.y += _frame.Pan.y;
+            position.z = _defaultCameraLocalPos.z + CameraOffset();
+            _modelCamera.transform.localPosition = position;
+
+            float nearClip = wheel || _frame.Distance != 0f ? 0.01f : _defaultCameraNearClip;
+            if (_modelCamera.nearClipPlane != nearClip)
             {
-                _modelCamera.nearClipPlane = 0.01f;
+                _modelCamera.nearClipPlane = nearClip;
+                ExpandPreviewRight();
             }
-            else if (_hasCameraDefaults)
-            {
-                _modelCamera.transform.localPosition = _defaultCameraLocalPos;
-                _modelCamera.nearClipPlane = _defaultCameraNearClip;
-            }
+        }
+
+        private void ExpandPreviewRight()
+        {
+            if (_previewSurface == null || _modelCamera == null || _modelCamera.orthographic) return;
+
+            RectTransform frame = (RectTransform)_previewSurface.parent;
+            RectTransform panel = (RectTransform)frame.parent;
+            float width = frame.rect.width;
+            float height = frame.rect.height;
+            if (width <= 0f || height <= 0f) return;
+
+            // CharacterGear starts 70 units left of the panel. Mirror that margin on the right.
+            // The inventory ContentSizeFitter may still report zero on the first Show.
+            float panelWidth = panel.rect.width > 0f ? panel.rect.width : 494f;
+            float extra = Mathf.Max(0f, panelWidth - 2f * frame.anchoredPosition.x - width);
+            _previewSurface.offsetMax = new Vector2(extra, 0f);
+            _modelCamera.aspect = (width + extra) / height;
+            _modelCamera.ResetProjectionMatrix();
+            Matrix4x4 projection = _modelCamera.projectionMatrix;
+            // Keep the optical center at the old pixel coordinate as the texture grows.
+            projection.m02 += extra / (width + extra);
+            _modelCamera.projectionMatrix = projection;
         }
 
         private void FindSilhouetteImage()
@@ -1448,13 +1503,11 @@ namespace LiveGearPreview
 
             Transform modelTransform = _modelView.ModelPlayerPoser.transform;
             modelTransform.localPosition = GetConfiguredPosition();
-            float scale = Plugin.ModelScale.Value;
-            modelTransform.localScale = new Vector3(scale, scale, scale);
         }
 
-        private static Vector3 GetConfiguredPosition()
+        private Vector3 GetConfiguredPosition()
         {
-            return new Vector3(Plugin.PositionX.Value, Plugin.PositionY.Value, Plugin.PositionZ.Value);
+            return _frame.Position;
         }
 
         private void SnapshotCustomization(BodyCustomization customization)

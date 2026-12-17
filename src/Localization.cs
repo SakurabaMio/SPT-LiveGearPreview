@@ -15,6 +15,7 @@ namespace LiveGearPreview
         public string DispName;
         public string Description;
         public int? Order;
+        public bool? Browsable;
     }
 
     internal static class Localization
