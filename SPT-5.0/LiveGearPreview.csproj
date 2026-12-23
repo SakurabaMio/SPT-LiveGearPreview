@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <GenerateDependencyFile>false</GenerateDependencyFile>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <GamePath Condition="'$(GamePath)' == ''">D:\Games\Client.1.3.5.1.48982</GamePath>
+    <Bep>$(GamePath)\BepInEx</Bep>
+    <Interop>$(Bep)\interop</Interop>
+    <DefineConstants Condition="'$(Diagnostics)' == 'true'">$(DefineConstants);PREVIEW_DIAGNOSTICS</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="$(Bep)\core\BepInEx.Core.dll;$(Bep)\core\BepInEx.Unity.IL2CPP.dll;$(Bep)\core\0Harmony.dll;$(Bep)\core\Il2CppInterop.Runtime.dll" Private="false" />
+    <Reference Include="$(Interop)\Assembly-CSharp.dll;$(Interop)\Assembly-CSharp-firstpass.dll;$(Interop)\Il2Cppmscorlib.dll" Private="false" />
+    <Reference Include="$(Interop)\UnityEngine.CoreModule.dll;$(Interop)\UnityEngine.AnimationModule.dll;$(Interop)\UnityEngine.InputLegacyModule.dll" Private="false" />
+    <Reference Include="$(Interop)\UnityEngine.UI.dll;$(Interop)\UnityEngine.UIModule.dll;$(Interop)\UnityEngine.IMGUIModule.dll;$(Interop)\UnityEngine.TextRenderingModule.dll" Private="false" />
+    <Reference Include="$(Interop)\Comfort.dll;$(Interop)\Diz.*.dll;$(Interop)\CoreServices.dll;$(Interop)\DependencyManager.dll" Private="false" />
+    <Reference Include="$(Interop)\AnimationSystem.Types.dll;$(Interop)\Item*.Types.dll;$(Interop)\Sirenix*.dll;$(Interop)\PlayerEnums.dll" Private="false" />
+  </ItemGroup>
+</Project>

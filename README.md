@@ -2,7 +2,12 @@
 
 **English** | [简体中文](README_zh.md)
 
-Replaces the static `character_pmc` silhouette behind the left equipment slots on the **GEAR** tab with the live, interactive 3D character model from the **OVERALL** screen for **SPT 4.1.6** .
+Replaces the static `character_pmc` silhouette behind the left equipment slots on the **GEAR** tab with the live, interactive 3D character model from the **OVERALL** screen.
+
+| SPT | Download | Source |
+| --- | --- | --- |
+| **5.0.0** | [LiveGearPreview-1.5.0-SPT-5.0.zip](https://github.com/SakurabaMio/SPT-LiveGearPreview/releases/download/v1.5.0-spt5/LiveGearPreview-1.5.0-SPT-5.0.zip) | [IL2CPP](SPT-5.0/) |
+| **4.1.6** | [LiveGearPreview-1.5.0.zip](https://github.com/SakurabaMio/SPT-LiveGearPreview/releases/download/v1.5.0/LiveGearPreview-1.5.0.zip) | [Mono](SPT-4.1.6/) |
 
 ## Features
 
@@ -31,12 +36,12 @@ Open the Layout Editor from F12 on the GEAR page. After editing, click **Save 1*
 
 If you used **Save & Copy JSON** in a previous version, select **Custom 1** to load that file. Use **Camera Distance** in F12 to adjust the apparent size of the character. Select **Include camera, position, yaw and animation** to save the view with your layout. **Load Clipboard** also imports model settings included in a shared JSON file.
 
-**Experimental DualWield support** lets you edit both holster slots independently when DualWield is installed. Screenshots and feedback are welcome.
+**Experimental DualWield support (SPT 4.1.6 only)** lets you edit both holster slots independently when DualWield is installed.
 
 ## Installation
 
 1. Close Escape from Tarkov.
-2. Download `LiveGearPreview-1.5.0.zip` from [Releases](https://github.com/SakurabaMio/SPT-LiveGearPreview/releases) and extract it into your SPT root folder (so `LiveGearPreview.dll` lands in `BepInEx\plugins\LiveGearPreview.dll`).
+2. Download the ZIP for your SPT version from the table above and extract it into your SPT root folder. The plugin should be at `BepInEx\plugins\LiveGearPreview.dll`.
 3. Launch the game and press `F12` → **Live Gear Preview** to customize layout mode, weapon orientation, animations, wheel camera controls, visibility, rotation, camera distance, and position.
 
 ## Configuration (`F12`)
@@ -50,11 +55,14 @@ If you used **Save & Copy JSON** in a previous version, select **Custom 1** to l
 
 ## Building from Source
 
-Run in Windows PowerShell:
+Run the matching command from the repository root. The 5.0 build uses the .NET 10 SDK and the interop assemblies generated on the first SPT client launch.
 
 ```powershell
-.\build.ps1
+.\SPT-4.1.6\package.ps1
+.\SPT-5.0\package.ps1
 ```
+
+Override the game folder with `-GamePath`. Each package is written to its version’s `artifacts/dist` folder.
 
 ## License
 

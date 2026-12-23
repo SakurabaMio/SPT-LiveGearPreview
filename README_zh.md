@@ -2,7 +2,12 @@
 
 [English](README.md) | **简体中文**
 
-面向 **SPT 4.1.6**的客户端插件：将 **OVERALL** 页面的实时 3D 角色模型直接显示在背包 **GEAR（装备）** 页面左侧装备栏后方，替代原版纯色剪影。
+将 **OVERALL** 页面的实时 3D 角色模型显示在背包 **GEAR（装备）** 页面左侧装备栏后方，替代原版纯色剪影。
+
+| SPT | 下载安装包 | 源码 |
+| --- | --- | --- |
+| **5.0.0** | [LiveGearPreview-1.5.0-SPT-5.0.zip](https://github.com/SakurabaMio/SPT-LiveGearPreview/releases/download/v1.5.0-spt5/LiveGearPreview-1.5.0-SPT-5.0.zip) | [IL2CPP](SPT-5.0/) |
+| **4.1.6** | [LiveGearPreview-1.5.0.zip](https://github.com/SakurabaMio/SPT-LiveGearPreview/releases/download/v1.5.0/LiveGearPreview-1.5.0.zip) | [Mono](SPT-4.1.6/) |
 
 ## 主要特性
 
@@ -35,21 +40,24 @@
 
 在 F12 的 **展示模式** 中，可以绑定快捷键或开启眼睛按钮来切换装备槽的显示状态。快捷键默认未绑定，眼睛按钮默认关闭。套装列表、套装名称和保存按钮也可以单独开关。
 
-**DualWield 兼容（实验性）** 装有 DualWield 时，编辑器支持分别调整两个枪套槽位。欢迎提供游戏截图和反馈。
+**DualWield 兼容（仅 SPT 4.1.6，实验性）** 装有 DualWield 时，编辑器支持分别调整两个枪套槽位。
 
 ## 安装方法
 
 1. 关闭游戏。
-2. 从 [Releases](https://github.com/SakurabaMio/SPT-LiveGearPreview/releases) 下载 `LiveGearPreview-1.5.0.zip` 并解压到 SPT 游戏根目录（确保文件路径为 `BepInEx\plugins\LiveGearPreview.dll`）。
+2. 从上表下载与你的 SPT 版本对应的安装包，解压到游戏根目录，确保插件位于 `BepInEx\plugins\LiveGearPreview.dll`。
 3. 启动游戏后按 `F12` 打开 **Live Gear Preview**，支持随时切换语言、布局模式、竖向武器朝向、动画与滚轮开关以及调整角色模型位置和摄像机距离。
 
 ## 从源码构建
 
-在 Windows PowerShell 中运行：
+在仓库根目录用 PowerShell 运行对应版本的命令。5.0 版需要 .NET 10 SDK 和首次启动 SPT 客户端后生成的 interop 程序集。
 
 ```powershell
-.\build.ps1
+.\SPT-4.1.6\package.ps1
+.\SPT-5.0\package.ps1
 ```
+
+可用 `-GamePath` 指定游戏根目录。安装包输出到各自目录下的 `artifacts/dist`。
 
 ## 开源协议
 
